@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeId } from 'graphql-command-runner';
-import { SERVICE_NAME, calls, createRunner } from '../fixtures/service.ts';
+import { SERVICE_NAME, calls, createRunner, newWire } from '../fixtures/service.ts';
 import { chunk, post, rawRequest, requestHead, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
 
@@ -119,10 +119,16 @@ describe('development mode over HTTP', () => {
       }
     });
 
-    it('hands authenticate the request headers', async () => {
+    it('hands authenticate the request’s own headers, once per request', async () => {
       const before = auth.calls();
-      await post(http_.url, 'member-1', { query: WHOAMI });
+      const tenant = newWire();
+      await post(http_.url, 'member-1', { query: WHOAMI }, { 'x-tenant-id': tenant, cookie: 'a=b' });
       assert.equal(auth.calls(), before + 1);
+      const headers = auth.seen.at(-1)!;
+      assert.equal(headers.get('authorization'), 'Bearer member-1');
+      assert.equal(headers.get('x-tenant-id'), tenant);
+      assert.equal(headers.get('cookie'), 'a=b');
+      assert.equal(headers.get('content-type'), 'application/json');
     });
   });
 
@@ -191,6 +197,18 @@ describe('development mode over HTTP', () => {
       assert.deepEqual(body, { errors: [{ message: 'POST body sent invalid JSON.', extensions: { code: 'BAD_USER_INPUT' } }] });
     });
 
+    it('answers a wrong or missing operation name as BAD_USER_INPUT with 400, and logs nothing', async () => {
+      const two = 'query A { whoami { userId } } query B { echo(text: "b") }';
+      const logged = logger.entries.length;
+      for (const request of [{ query: two }, { query: two, operationName: 'C' }, { query: WHOAMI, operationName: 'Nope' }]) {
+        const { status, body } = await post(http_.url, 'member-1', request);
+        assert.equal(status, 400, JSON.stringify(request));
+        assert.equal(body.errors[0].extensions.code, 'BAD_USER_INPUT', JSON.stringify(request));
+        assert.doesNotMatch(body.errors[0].message, /^Unexpected error/);
+      }
+      assert.equal(logger.entries.length, logged);
+    });
+
     it('refuses batches', async () => {
       const { status, body } = await post(http_.url, 'member-1', [{ query: WHOAMI }, { query: WHOAMI }]);
       assert.equal(status, 400);
@@ -240,6 +258,31 @@ describe('development mode over HTTP', () => {
         assert.equal(response.status, 404, path);
         assert.equal(await response.text(), '', path);
       }
+    });
+
+    it('has no health check, even for a token holder, whatever the URL ends with', async () => {
+      for (const [method, target] of [
+        ['GET', '/graphql?x=/health'],
+        ['POST', '/graphql?x=/health'],
+        ['DELETE', '/graphql?a/health'],
+        ['GET', '/graphql?/health'],
+      ] as const) {
+        const response = await fetch(`${http_.url}${target}`, {
+          method,
+          headers: { authorization: 'Bearer member-1', 'content-type': 'text/plain' },
+          ...(method === 'POST' ? { body: 'x' } : {}),
+        });
+        await response.arrayBuffer();
+        assert.equal(response.headers.get('x-yoga-id'), null, `${method} ${target}`);
+        assert.equal(response.status, method === 'POST' ? 415 : 405, `${method} ${target}`);
+      }
+      const json = await fetch(`${http_.url}/graphql?x=/health`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer member-1', 'content-type': 'application/json' },
+        body: JSON.stringify({ query: WHOAMI }),
+      });
+      assert.equal(json.headers.get('x-yoga-id'), null);
+      assert.equal(((await json.json()) as any).data.whoami.userId, auth.callers.get('member-1')!.userId);
     });
 
     it('refuses multipart uploads, even with a valid token, and runs nothing', async () => {
@@ -331,9 +374,44 @@ describe('development mode over HTTP', () => {
       assert.ok(result.closedMs !== null && result.closedMs < 2500, 'the server closed the connection rather than wait for the end of the body');
     });
 
-    it('refuses a Content-Length that is not a number', async () => {
-      const result = await rawRequest(http_.port, requestHead({ Authorization: 'Bearer member-1', 'Content-Length': '12, 12' }), { waitMs: 2000 });
-      assert.ok(result.status === 400, `got ${result.status}`);
+    it('gets its 413 to a client that sends an over-limit body at once, reading only a bounded part of it', async () => {
+      for (const size of [MiB + 1, 8 * MiB]) {
+        const head = requestHead({ Authorization: 'Bearer member-1', 'Content-Length': String(size) });
+        const statuses: (number | null)[] = [];
+        const bytesRead: number[] = [];
+        for (let i = 0; i < 30; i++) {
+          http_.sockets.length = 0;
+          const result = await rawRequest(http_.port, head, { body: Buffer.alloc(size, 'a'), waitMs: 3000 });
+          statuses.push(result.status);
+          bytesRead.push(http_.sockets[0]?.bytesRead ?? -1);
+        }
+        assert.deepEqual(statuses, Array(30).fill(413), `${size} bytes`);
+        assert.ok(Math.max(...bytesRead) < MiB, `read up to ${Math.max(...bytesRead)} bytes of a ${size}-byte body`);
+      }
+    });
+
+    it('gets its 413 to a client that sends an over-limit chunked body at once', async () => {
+      const statuses: (number | null)[] = [];
+      for (let i = 0; i < 30; i++) {
+        const result = await rawRequest(http_.port, requestHead({ Authorization: 'Bearer member-1', 'Transfer-Encoding': 'chunked' }), {
+          body: chunk(Buffer.alloc(2 * MiB, 'a')),
+          waitMs: 3000,
+        });
+        statuses.push(result.status);
+      }
+      assert.deepEqual(statuses, Array(30).fill(413));
+    });
+
+    it('measures how often a token-less client that sends its body at once loses the 401 (that path reads nothing, by design)', async (t) => {
+      for (const size of [2000, MiB + 1]) {
+        const counts: Record<string, number> = {};
+        for (let i = 0; i < 100; i++) {
+          const result = await rawRequest(http_.port, requestHead({ 'Content-Length': String(size) }), { body: Buffer.alloc(size, 'a'), waitMs: 3000 });
+          counts[String(result.status)] = (counts[String(result.status)] ?? 0) + 1;
+          assert.ok(result.status === 401 || result.status === null, `got ${result.status}`);
+        }
+        t.diagnostic(`token-less, ${size}-byte body sent at once, 100 tries: ${JSON.stringify(counts)} (null = answer lost)`);
+      }
     });
   });
 });

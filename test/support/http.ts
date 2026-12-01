@@ -140,8 +140,10 @@ export function testAuthenticate(serviceName: string, members = 20) {
   );
   callers.set('admin', { userId: newWire(), tenantId: newWire(), roles: ['ADMIN'], scopes });
   let calls = 0;
+  const seen: RequestHeaders[] = [];
   const authenticate = async (headers: RequestHeaders): Promise<AuthenticateResult> => {
     calls++;
+    seen.push(headers);
     const token = /^Bearer (\S+)$/.exec(headers.get('authorization') ?? '')?.[1];
     if (token === 'throws') throw new Error('issuer keys unavailable: https://issuer.example/jwks.json');
     if (token === 'two-tenants') return { ok: false, outcome: 'badInput', message: 'Name the tenant with X-Tenant-Id.' };
@@ -151,5 +153,5 @@ export function testAuthenticate(serviceName: string, members = 20) {
     if (caller) return { ok: true, caller };
     return { ok: false, outcome: 'unauthenticated', message: 'A valid bearer token is required.' };
   };
-  return { callers, authenticate, calls: () => calls };
+  return { callers, authenticate, calls: () => calls, seen };
 }

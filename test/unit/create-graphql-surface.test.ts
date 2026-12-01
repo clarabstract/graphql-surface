@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSchema, type DocumentNode, type ExecutionResult } from 'graphql';
+import { GraphQLError, buildSchema, type DocumentNode, type ExecutionResult } from 'graphql';
 import type { ExecuteRequest } from 'graphql-command-runner';
 import { createGraphqlSurface, DEFAULT_MAX_REQUEST_BODY_SIZE, GRAPHQL_PATH } from '../../src/index.ts';
 import { SERVICE_NAME, createRunner } from '../fixtures/service.ts';
@@ -64,10 +64,14 @@ describe('one execution path', () => {
   schema.getQueryType()!.getFields()['tenant']!.resolve = () => {
     throw new Error('Yoga ran the schema itself');
   };
+  // A test can make the next answers something the real runner never returns.
+  let answer: ((request: ExecuteRequest) => ExecutionResult) | undefined;
+  const logger = memoryLogger();
   const standIn = {
     schema,
     async execute(request: ExecuteRequest): Promise<ExecutionResult> {
       seen.push(request);
+      if (answer) return answer(request);
       await new Promise((resolve) => setTimeout(resolve, Math.random() * 10));
       return { data: { tenant: request.caller.tenantId } };
     },
@@ -75,7 +79,7 @@ describe('one execution path', () => {
   const auth = testAuthenticate(SERVICE_NAME);
 
   before(async () => {
-    http_ = await serveSurface({ runner: standIn as never, authenticate: auth.authenticate, mode: 'development', logger: memoryLogger() });
+    http_ = await serveSurface({ runner: standIn as never, authenticate: auth.authenticate, mode: 'development', logger });
   });
   after(async () => {
     await http_.close();
@@ -109,5 +113,73 @@ describe('one execution path', () => {
     assert.equal(status, 400);
     assert.equal(body.errors[0].extensions.code, 'BAD_USER_INPUT');
     assert.equal(seen.length, count);
+  });
+
+  it('masks and logs a code-less error from execute, with or without data', async () => {
+    try {
+      for (const result of [
+        { data: null, errors: [new GraphQLError('password authentication failed for user svc')] },
+        { errors: [new GraphQLError('password authentication failed for user svc')] },
+        { data: { tenant: null }, errors: [new GraphQLError('boom', { extensions: { code: 'SOMETHING_ELSE' } })] },
+      ]) {
+        answer = () => result;
+        const logged = logger.entries.length;
+        const { body } = await post(http_.url, 'member-1', { query: '{ tenant }' });
+        assert.deepEqual(body.errors, [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }], JSON.stringify(result));
+        assert.doesNotMatch(JSON.stringify(body), /password|boom/);
+        assert.equal(logger.entries.length, logged + 1);
+      }
+    } finally {
+      answer = undefined;
+    }
+  });
+
+  it('sends no status, header or extension that execute put on its result', async () => {
+    try {
+      answer = () => ({
+        data: { tenant: null },
+        errors: [new GraphQLError('Bad x.', { extensions: { code: 'BAD_USER_INPUT', http: { status: 418, headers: { 'x-injected': '1' } }, detail: 'internal' } })],
+        extensions: { http: { status: 503, headers: { 'x-injected-too': '1' } }, debug: { sql: 'select 1' } },
+      });
+      const { status, headers, body } = await post(http_.url, 'member-1', { query: '{ tenant }' });
+      assert.equal(status, 200);
+      assert.equal(headers.get('x-injected'), null);
+      assert.equal(headers.get('x-injected-too'), null);
+      assert.deepEqual(body, { data: { tenant: null }, errors: [{ message: 'Bad x.', extensions: { code: 'BAD_USER_INPUT' } }] });
+    } finally {
+      answer = undefined;
+    }
+  });
+});
+
+describe('a logger that throws', () => {
+  let http_: Listening;
+  const auth = testAuthenticate(SERVICE_NAME);
+  const throwingLogger = {
+    error() {
+      throw new Error('log sink down at /var/log/app');
+    },
+    warn() {
+      throw new Error('log sink down at /var/log/app');
+    },
+  };
+  before(async () => {
+    http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', logger: throwingLogger });
+  });
+  after(async () => {
+    await http_.close();
+  });
+
+  it('still answers in GraphQL form, masked, with nothing of the failure', async () => {
+    for (const [token, query, status] of [
+      ['throws', '{ whoami { userId } }', 500],
+      ['garbage-result', '{ whoami { userId } }', 500],
+      ['member-1', '{ broken }', 200],
+    ] as const) {
+      const response = await post(http_.url, token, { query });
+      assert.equal(response.status, status, token);
+      assert.equal(response.body.errors?.[0]?.extensions?.code, 'INTERNAL_SERVER_ERROR', token);
+      assert.doesNotMatch(JSON.stringify(response.body), /log sink|var\/log|at /, token);
+    }
   });
 });

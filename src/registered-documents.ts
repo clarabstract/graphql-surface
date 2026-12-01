@@ -5,8 +5,8 @@ import { outcomeCode } from 'graphql-command-runner';
 
 export type Mode = 'production' | 'development';
 
-const NOT_FOUND = { code: outcomeCode('notFound', 'graphql'), http: { status: 404 } };
-const BAD_INPUT = { code: outcomeCode('badInput', 'graphql'), http: { status: 400 } };
+const NOT_FOUND = { code: outcomeCode('notFound', 'graphql') };
+const BAD_INPUT = { code: outcomeCode('badInput', 'graphql') };
 
 /**
  * Checks every registered document once, up front: it must parse, be valid

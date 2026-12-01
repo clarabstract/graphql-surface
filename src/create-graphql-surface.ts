@@ -4,6 +4,7 @@ import { createYoga } from 'graphql-yoga';
 import type { Logger } from 'graphql-command-runner';
 import { useAuthenticateFirst, type Authenticate } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
+import { useNoHealthCheck } from './no-health-check-plugin.ts';
 import { useTableErrorCodes } from './error-codes-plugin.ts';
 import { registeredDocumentProblems, useRegisteredDocuments, type Mode } from './registered-documents.ts';
 import { useJsonPostOnly } from './request-form-plugin.ts';
@@ -36,6 +37,25 @@ const consoleLogger: Logger = {
   error: (message, details) => console.error(message, details ?? ''),
   warn: (message, details) => console.warn(message, details ?? ''),
 };
+
+/**
+ * The service's logger, made safe to call from any hook: a logger that throws
+ * would otherwise fail the request, and whatwg-node answers a hook's failure
+ * with the error's stack as the body.
+ */
+function neverThrows(logger: Logger): Logger {
+  const call = (write: Logger['error'], message: string, details?: Record<string, unknown>) => {
+    try {
+      write.call(logger, message, details);
+    } catch {
+      // Nothing better to do with a log line that can't be written.
+    }
+  };
+  return {
+    error: (message, details) => call(logger.error, message, details),
+    warn: (message, details) => call(logger.warn, message, details),
+  };
+}
 
 function readDocuments(given: unknown, problems: string[]): Map<string, string> {
   const documents = new Map<string, string>();
@@ -75,7 +95,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   if (problems.length === 0) problems.push(...registeredDocumentProblems(runner.schema, documents));
   if (problems.length) throw new TypeError(`The GraphQL surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
-  const logger = options.logger ?? consoleLogger;
+  const logger = neverThrows(options.logger ?? consoleLogger);
   const yoga = createYoga({
     schema: runner.schema,
     graphqlEndpoint: GRAPHQL_PATH,
@@ -95,8 +115,9 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
     plugins: [
       // Puts its hook ahead of every other plugin's onRequest.
       useAuthenticateFirst(options.authenticate, logger),
+      useNoHealthCheck(),
       useJsonPostOnly(),
-      useRequestBodyLimit(maxRequestBodySize),
+      useRequestBodyLimit(maxRequestBodySize, logger),
       ...useRegisteredDocuments(mode, documents),
       useRunnerExecute(runner, logger),
       useTableErrorCodes(logger),

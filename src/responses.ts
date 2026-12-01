@@ -1,3 +1,4 @@
+import { GraphQLError } from 'graphql';
 import { MASKED_MESSAGE, outcomeCode, type Outcome } from 'graphql-command-runner';
 
 /** The parts of Yoga's Fetch API a refusal needs. */
@@ -44,4 +45,27 @@ export function errorDetails(error: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = { name: error.name, message: error.message, stack: error.stack };
   if (error.cause !== undefined) out['cause'] = errorDetails(error.cause);
   return out;
+}
+
+interface SurfaceHttp {
+  status: number;
+  headers?: Record<string, string>;
+}
+
+const surfaceErrors = new WeakMap<object, SurfaceHttp>();
+
+/**
+ * A GraphQL error raised by this surface itself, whose HTTP status and
+ * headers are kept when it is answered. Status and headers on any other error
+ * are dropped.
+ */
+export function surfaceError(outcome: Outcome, message: string, http: SurfaceHttp): GraphQLError {
+  const error = new GraphQLError(message, { extensions: { code: outcomeCode(outcome, 'graphql') } });
+  surfaceErrors.set(error, http);
+  return error;
+}
+
+/** The status and headers this surface gave an error it raised, if it raised it. */
+export function httpOfSurfaceError(error: unknown): SurfaceHttp | undefined {
+  return error !== null && typeof error === 'object' ? surfaceErrors.get(error) : undefined;
 }

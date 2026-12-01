@@ -82,24 +82,49 @@ so does a registered ID. In both modes a request with both is refused.
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Production: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
 | An unknown ID | 404 | `NOT_FOUND` |
-| Not JSON, a batch, a syntax error, an invalid document | 400 | `BAD_USER_INPUT` |
+| Not JSON, a batch, a syntax error, an invalid document, a wrong or missing operation name | 400 | `BAD_USER_INPUT` |
 | A document that ran | 200 | whatever `runner.execute` returned |
 
 The first eight rows (and 413 for a stated length) are answered before any
 of the body is read; a chunked body over the limit is refused as soon as it
 crosses it. All of them carry `Connection: close`, so Node closes the socket
-instead of reading the rest. The message of an `authenticate` refusal is its `message`. Every error
-the surface sends carries one of the outcome table's GraphQL codes and no
-other extension; anything else is masked as `Unexpected error.` and logged.
+instead of reading the rest. The message of an `authenticate` refusal is its
+`message`.
+
+**Getting the answer to a client that is still sending.** Closing a socket
+with unread bytes resets the connection, and the client often loses the
+answer. For a request with a valid token, a closing answer (413 and the like)
+instead sends its FIN, keeps discarding the body without parsing it up to
+64 KiB, then stops reading, and drops the connection after at most 1 s
+(`src/linger.ts`). In the tests, every one of 60 clients sending an
+over-limit body at once got its 413; without this, 13 of 30 lost it. A client
+**without** a valid token gets no byte of its body read, so a 401 is still
+lost now and then by a client that sends its body without waiting: 20 to 36
+of 100 on loopback in the tests. A client that waits for the answer before
+sending the body always gets it.
+
+**Error codes.** Every error the surface sends carries one of the outcome
+table's GraphQL codes and nothing else: no other extension, no HTTP status or
+header the surface didn't set itself, and no top-level `extensions` on the
+result. Before execution, Yoga's own request codes (`BAD_REQUEST`,
+`GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED`,
+`OPERATION_RESOLUTION_FAILURE`, `REQUEST_ENTITY_TOO_LARGE`) and graphql-js's
+code-less syntax and validation errors are `BAD_USER_INPUT`. After execution
+only the table's codes pass. Anything else is masked as `Unexpected error.`
+and logged. A logger that throws is ignored rather than failing the request.
 
 ## How
 
 - **The token check** is a Yoga plugin's `onRequest`, which runs before Yoga
   reads the body. The plugin moves that hook to the front of every plugin's
-  `onRequest` list (the way Yoga's own config plugin does), because Yoga's
-  built-in health check otherwise answers any URL ending in `/health`, such as
-  `/graphql?x=/health`, before user plugins run. The caller goes on the
-  request's own server context under a module-private symbol.
+  `onRequest` list (the way Yoga's own config plugin does), so no built-in
+  hook answers first. The caller goes on the request's own server context
+  under a module-private symbol.
+- **No health check:** Yoga always installs one, which answers 200 to any URL
+  ending in `/health` (`/graphql?x=/health` included) and skips every later
+  check. A plugin takes it out of Yoga's plugin list, and the surface refuses
+  to start if it can't find it, so a Yoga upgrade that changes it fails
+  loudly. The host owns liveness.
 - **One execution path:** a plugin replaces Yoga's executor with
   `runner.execute({ document, variables, operationName, caller })`, so Yoga
   parses and validates, and the runner runs. Subscriptions aren't served.
@@ -110,7 +135,8 @@ other extension; anything else is masked as `Unexpected error.` and logged.
   graphql-js's `NoSchemaIntrospectionCustomRule` to validation.
 - **Body limit:** 1 MiB by default. A stated length over it gets 413 before
   any body is read; a chunked body gets 413 once it crosses it; exactly the
-  limit is accepted. This replaces Yoga's own limiter, which drops the
+  limit is accepted. A client that goes away mid-body ends only its own
+  request. This replaces Yoga's own limiter, which drops the
   connection without an answer on a chunked body (see
   `src/body-limit-plugin.ts`).
 - **Off:** GraphiQL, the landing page, CORS, batching, multipart, Yoga's
@@ -119,8 +145,9 @@ other extension; anything else is masked as `Unexpected error.` and logged.
 - `handle` answers 404 with `Connection: close` for any path but `/graphql`,
   without calling Yoga.
 
-Not here, by design: Node's `requestTimeout` and the HTTP server itself
-(the host owns them), and any `Expect: 100-continue` handling (Node answers
+Not here, by design: the HTTP server itself and Node's `requestTimeout`,
+which is what bounds a client with a valid token that sends its body slowly
+(the host owns both), and any `Expect: 100-continue` handling (Node answers
 `100 Continue` itself unless the server listens for `checkContinue`).
 
 ## Tests

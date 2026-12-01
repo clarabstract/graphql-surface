@@ -2,6 +2,7 @@ import { GraphQLError, type ExecutionResult } from 'graphql';
 import type { Plugin } from 'graphql-yoga';
 import { MASKED_MESSAGE, outcomeCode, type CommandRunner, type Logger } from 'graphql-command-runner';
 import { callerOf } from './authenticate-plugin.ts';
+import { markExecuted } from './error-codes-plugin.ts';
 
 export type Runner = Pick<CommandRunner, 'schema' | 'execute'>;
 
@@ -14,6 +15,7 @@ export function useRunnerExecute(runner: Runner, logger: Logger): Plugin {
   return {
     onExecute({ setExecuteFn }) {
       setExecuteFn((args): Promise<ExecutionResult> | ExecutionResult => {
+        markExecuted((args.contextValue as { request?: unknown } | undefined)?.request);
         const caller = callerOf(args.contextValue);
         if (!caller) {
           // The token check runs before every request, so this is a fault of ours.
