@@ -45,10 +45,20 @@ misspelt value included, runs registered documents only. Nothing reads
 `createGraphqlSurface` throws a `TypeError` naming every problem when the
 options can't be served, in every mode. Each registered document is checked by
 the runner's own `runner.documentProblems` (it doesn't parse, isn't valid
-against the schema, or isn't exactly one operation: a document that names more
-than one root field, aliases of one field included, refuses to start), and the
-surface adds one more rule: no introspection. Each problem line names the
+against the schema, isn't exactly one operation, or reads past a link: a
+document that names more than one root field, aliases of one field included,
+or that selects anything but `id` or `__typename` of a linked entity,
+refuses to start), and the surface adds one more rule: no introspection. Each problem line names the
 document's ID. A runner without a `documentProblems` function is refused.
+
+A link from one entity to another gives only the linked entity's ID here, as
+on every other surface: `book { shelf { id } }` runs, and `book { shelf {
+name } }` is refused, whatever the handler returned for the shelf. A
+registered document that reads past a link refuses to start; one sent in
+development is answered `BAD_USER_INPUT`, naming the link and the field,
+and nothing runs. The rule and its exact terms are the runner's (see its
+README, "A link gives only the ID"). Returning linked entities on request
+(expansion) is not built.
 
 ## Exports
 

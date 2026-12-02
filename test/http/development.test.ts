@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeId } from 'graphql-command-runner';
-import { SERVICE_NAME, calls, createRunner, newWire } from '../fixtures/service.ts';
+import { decodeId, encodeId } from 'graphql-command-runner';
+import { BOOK_ID, SERVICE_NAME, SHELF_ID, calls, createRunner, newWire } from '../fixtures/service.ts';
 import { chunk, post, rawRequest, requestHead, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
 
@@ -220,6 +220,28 @@ describe('development mode over HTTP', () => {
         assert.doesNotMatch(body.errors[0].message, /^Unexpected error/);
       }
       assert.equal(logger.entries.length, logged);
+    });
+
+    it('gives a link as the linked entity’s ID, whether the handler returned the whole entity or its bare ID', async () => {
+      for (const wholeShelf of [true, false]) {
+        const { status, body } = await post(http_.url, 'member-1', { query: 'query($w: Boolean!) { book(wholeShelf: $w) { id title shelf { id } } }', variables: { w: wholeShelf } });
+        assert.equal(status, 200);
+        assert.deepEqual(body, { data: { book: { id: encodeId(BOOK_ID), title: 'Dune', shelf: { id: encodeId(SHELF_ID) } } } });
+      }
+    });
+
+    it('refuses a document that reads past a link’s ID as BAD_USER_INPUT, naming the field, and runs nothing', async () => {
+      const before = calls.length;
+      for (const query of [
+        '{ book(wholeShelf: true) { shelf { id name } } }',
+        '{ book(wholeShelf: true) { shelf { ...S } } } fragment S on Shelf { name }',
+      ]) {
+        const { body } = await post(http_.url, 'member-1', { query });
+        assert.deepEqual(body, {
+          errors: [{ message: "A link gives only the linked entity's ID, so Book.shelf may select only id; this document selects name.", extensions: { code: 'BAD_USER_INPUT' } }],
+        });
+      }
+      assert.equal(calls.length, before);
     });
 
     it('refuses batches', async () => {

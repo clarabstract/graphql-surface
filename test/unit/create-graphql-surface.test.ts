@@ -70,6 +70,22 @@ describe('createGraphqlSurface', () => {
     assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { two: documents.two } }), (e: unknown) => e instanceof TypeError && e.message.includes(problem));
   });
 
+  it('refuses to start on a registered document that reads past a link’s ID, in every mode, naming the document and the field', () => {
+    for (const mode of [undefined, 'production', 'test', 'development']) {
+      assert.throws(
+        () =>
+          createGraphqlSurface({
+            runner,
+            authenticate,
+            mode,
+            registeredDocuments: { fine: '{ book(wholeShelf: true) { title shelf { id __typename } } }', 'book-v1': '{ book(wholeShelf: true) { title shelf { id name } } }' },
+          }),
+        (e: unknown) => e instanceof TypeError && /registered document "book-v1": .*Book.shelf may select only id; this document selects name./.test(e.message) && !e.message.includes('"fine"'),
+        String(mode),
+      );
+    }
+  });
+
   it('uses the runner’s rule, whatever it is, and refuses a runner that has none', () => {
     const strict = { schema: runner.schema, execute: runner.execute, documentProblems: (d: unknown) => (String(d).includes('whoami') ? ['no whoami here'] : []) };
     assert.throws(() => createGraphqlSurface({ runner: strict as never, authenticate, registeredDocuments: { w: '{ whoami { userId } }' } }), /"w": no whoami here/);

@@ -21,7 +21,20 @@ type Whoami {
   roles: [String!]!
 }
 
+type Shelf @spec(path: "entities.shelf") {
+  id: ID!
+  name: String!
+}
+
+type Book @spec(path: "entities.book") {
+  id: ID!
+  title: String!
+  shelf: Shelf!
+}
+
 type Query {
+  """A book. Its handler returns the link to its shelf as the whole shelf, or as the shelf's bare ID."""
+  book(wholeShelf: Boolean!): Book! @allow(roles: [MEMBER])
   """Who the runner was told is calling."""
   whoami: Whoami! @allow(roles: [MEMBER, ADMIN])
   """Echoes its text."""
@@ -54,7 +67,14 @@ export const typeDefs = [readFileSync(path.join(here, 'framework.graphql'), 'utf
 /** Every call a handler saw, in order. */
 export const calls: { operation: string; userId: string }[] = [];
 
+export const BOOK_ID = newId();
+export const SHELF_ID = newId();
+
 export const handlers: Record<string, Handler> = {
+  book({ args }) {
+    calls.push({ operation: 'book', userId: '' });
+    return { id: BOOK_ID, title: 'Dune', shelf: args.wholeShelf ? { id: SHELF_ID, name: 'Top shelf' } : SHELF_ID };
+  },
   async whoami({ caller }) {
     calls.push({ operation: 'whoami', userId: caller.userId });
     // Lets concurrent requests overlap inside the runner.
