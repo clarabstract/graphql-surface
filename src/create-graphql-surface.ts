@@ -3,7 +3,7 @@ import { isSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
 import { MASKED_MESSAGE, consoleLogger, errorDetails, neverThrowingLogger, outcomeCode, type Logger } from 'graphql-command-runner';
 import type { Authenticate } from 'jwt-tenant-auth';
-import { closeConnectionAfterAnswer, readMaxRequestBodySize, takeRequestInTurn } from 'node-http-refusal';
+import { DEFAULT_MAX_REQUEST_BODY_SIZE, closeConnectionAfterAnswer, isBodySizeLimit, takeRequestInTurn } from 'node-http-refusal';
 import { useAuthenticateFirst } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
@@ -69,7 +69,8 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   }
   if (typeof options?.authenticate !== 'function') problems.push('authenticate must be a function');
   const anyDocument = runsAnyDocument(options?.mode);
-  const maxRequestBodySize = readMaxRequestBodySize(options?.maxRequestBodySize, problems);
+  const maxRequestBodySize = options?.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
+  if (!isBodySizeLimit(maxRequestBodySize)) problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
   const documents = readDocuments(options?.registeredDocuments, problems);
   if (problems.length === 0) problems.push(...registeredDocumentProblems(runner, documents));
   if (problems.length) throw new TypeError(`The GraphQL surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
