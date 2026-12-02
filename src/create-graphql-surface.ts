@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
+import { useBoundedDocuments } from './bounded-documents-plugin.ts';
 import { MASKED_MESSAGE, consoleLogger, errorDetails, neverThrowingLogger, outcomeCode, type Logger } from 'graphql-command-runner';
 import type { Authenticate } from 'jwt-tenant-auth';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, closeConnectionAfterAnswer, isBodySizeLimit, takeRequestInTurn } from 'node-http-refusal';
@@ -100,6 +101,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
       useNoHealthCheck(),
       useJsonPostOnly(),
       useRequestBodyLimit(maxRequestBodySize, logger),
+      useBoundedDocuments(),
       ...useRegisteredDocuments(anyDocument, documents),
       useRunnerExecute(runner, logger),
       useTableErrorCodes(logger),

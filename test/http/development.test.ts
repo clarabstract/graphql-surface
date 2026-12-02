@@ -244,6 +244,39 @@ describe('development mode over HTTP', () => {
       assert.equal(calls.length, before);
     });
 
+    it('refuses a document of more than 10,000 tokens as BAD_USER_INPUT with 400, runs nothing and logs nothing', async () => {
+      const before = calls.length;
+      const logged = logger.entries.length;
+      // A chain of 3000 named fragments, some 100 KiB: validating it would run out of stack.
+      const chain = `{ book(wholeShelf: true) { shelf { ...F0 } } } ${Array.from({ length: 3000 }, (_, i) => `fragment F${i} on Shelf { ...F${i + 1} }`).join(' ')} fragment F3000 on Shelf { id }`;
+      const wide = `{ whoami { ${'userId '.repeat(10_000)}} }`;
+      for (const query of [chain, wide]) {
+        const { status, body } = await post(http_.url, 'member-1', { query });
+        assert.equal(status, 400);
+        assert.equal(body.errors.length, 1);
+        assert.deepEqual(body.errors[0].extensions, { code: 'BAD_USER_INPUT' });
+        assert.match(body.errors[0].message, /Document contains more tha[nt] 10000 tokens/);
+      }
+      assert.equal(calls.length, before);
+      assert.equal(logger.entries.length, logged);
+    });
+
+    it('answers a document nested too deeply to read as BAD_USER_INPUT or runs it, never as an internal error, and logs nothing', async () => {
+      const logged = logger.entries.length;
+      // 3 tokens a level, so within the token limit, and around where parsing or validating runs out of stack.
+      for (const depth of [1000, 2000, 2500, 3000, 3300]) {
+        const query = `{ whoami { ${'... { '.repeat(depth)}userId ${'} '.repeat(depth)}} }`;
+        const { status, body } = await post(http_.url, 'member-1', { query });
+        if (body.errors) {
+          assert.equal(status, 400, String(depth));
+          assert.deepEqual(body, { errors: [{ message: 'The document is nested too deeply.', extensions: { code: 'BAD_USER_INPUT' } }] }, String(depth));
+        } else {
+          assert.equal(typeof body.data.whoami.userId, 'string', String(depth));
+        }
+      }
+      assert.equal(logger.entries.length, logged);
+    });
+
     it('refuses batches', async () => {
       const { status, body } = await post(http_.url, 'member-1', [{ query: WHOAMI }, { query: WHOAMI }]);
       assert.equal(status, 400);

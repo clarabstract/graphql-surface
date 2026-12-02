@@ -60,6 +60,13 @@ and nothing runs. The rule and its exact terms are the runner's (see its
 README, "A link gives only the ID"). Returning linked entities on request
 (expansion) is not built.
 
+A document may hold at most 10,000 tokens (the runner's
+`MAX_DOCUMENT_TOKENS`). Yoga parses and validates before the runner is
+called, so the surface applies the runner's bounds there: a longer document
+stops being parsed, and one nested so deeply that parsing or validating it
+runs out of stack is refused, both as `BAD_USER_INPUT` with 400 and no log
+line. A registered document over the limit refuses to start.
+
 ## Exports
 
 | Name | What it is |

@@ -86,6 +86,14 @@ describe('createGraphqlSurface', () => {
     }
   });
 
+  it('refuses to start on a registered document of more than 10,000 tokens, naming it', () => {
+    const big = `{ whoami { ${'userId '.repeat(10_000)}} }`;
+    assert.throws(
+      () => createGraphqlSurface({ runner, authenticate, registeredDocuments: { fine: '{ whoami { userId } }', big } }),
+      (e: unknown) => e instanceof TypeError && /registered document "big": it doesn't parse: .*10000 tokens/.test(e.message) && !e.message.includes('"fine"'),
+    );
+  });
+
   it('uses the runner’s rule, whatever it is, and refuses a runner that has none', () => {
     const strict = { schema: runner.schema, execute: runner.execute, documentProblems: (d: unknown) => (String(d).includes('whoami') ? ['no whoami here'] : []) };
     assert.throws(() => createGraphqlSurface({ runner: strict as never, authenticate, registeredDocuments: { w: '{ whoami { userId } }' } }), /"w": no whoami here/);
