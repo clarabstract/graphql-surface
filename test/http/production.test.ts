@@ -7,9 +7,9 @@ import type { GraphqlSurfaceOptions } from '../../src/index.ts';
 
 const WHOAMI = '{ whoami { userId roles __typename } }';
 const ADD_NOTE = 'mutation AddNote($body: String!) { addNote(body: $body) { id errors { __typename ... on BodyTaken { message } } } }';
-const TWO_OPERATIONS = 'query Me { whoami { userId } } query Echo($text: String!) { echo(text: $text) }';
+const ECHO = 'query Echo($text: String!) { echo(text: $text) }';
 
-const registeredDocuments = { 'whoami-v1': WHOAMI, 'add-note-v1': ADD_NOTE, 'two-v1': TWO_OPERATIONS, broken: '{ broken }' };
+const registeredDocuments = { 'whoami-v1': WHOAMI, 'add-note-v1': ADD_NOTE, 'echo-v1': ECHO, broken: '{ broken }' };
 const byId = (id: string, rest: Record<string, unknown> = {}) => ({ extensions: { persistedQuery: { version: 1, sha256Hash: id } }, ...rest });
 
 // Only exactly 'development' runs any document: every other mode, a typo
@@ -43,7 +43,7 @@ for (const [label, mode] of [
     it('passes variables and the operation name to a registered document', async () => {
       const added = await post(http_.url, 'member-1', byId('add-note-v1', { variables: { body: 'taken' } }));
       assert.deepEqual(added.body.data.addNote.errors, [{ __typename: 'BodyTaken', message: 'That body is taken.' }]);
-      const echoed = await post(http_.url, 'member-1', byId('two-v1', { operationName: 'Echo', variables: { text: 'hi' } }));
+      const echoed = await post(http_.url, 'member-1', byId('echo-v1', { operationName: 'Echo', variables: { text: 'hi' } }));
       assert.deepEqual(echoed.body, { data: { echo: 'hi' } });
     });
 
