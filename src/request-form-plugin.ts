@@ -13,10 +13,25 @@ function mediaType(value: string): string {
   return value.split(';')[0]!.trim().toLowerCase();
 }
 
-/** True when the request's Accept header (if any) lets us answer with JSON. */
+/** The q weight of one Accept entry: 1 when it has none, 0 when it says 0 or isn't a number. */
+function weight(part: string): number {
+  for (const parameter of part.split(';').slice(1)) {
+    const [name, value] = parameter.split('=').map((piece) => piece.trim().toLowerCase());
+    if (name === 'q') {
+      const q = Number(value);
+      return Number.isFinite(q) && q > 0 ? q : 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * True when the request's Accept header (if any) names one of the forms we
+ * answer in, or a range that covers one, at a weight above 0.
+ */
 function acceptsJson(accept: string | null): boolean {
   if (accept === null || accept.trim() === '') return true;
-  return accept.split(',').some((part) => ANSWER_TYPES.has(mediaType(part)));
+  return accept.split(',').some((part) => ANSWER_TYPES.has(mediaType(part)) && weight(part) > 0);
 }
 
 /** Refuses any method but POST, any body but JSON, and any Accept that rules out a JSON answer. */

@@ -43,8 +43,12 @@ misspelt value included, runs registered documents only. Nothing reads
 `NODE_ENV`.
 
 `createGraphqlSurface` throws a `TypeError` naming every problem when the
-options can't be served, including a registered document that doesn't parse,
-isn't valid against the runner's schema, or uses introspection.
+options can't be served, in every mode. Each registered document is checked by
+the runner's own `runner.documentProblems` (it doesn't parse, isn't valid
+against the schema, or isn't exactly one operation: a document that names more
+than one root field, aliases of one field included, refuses to start), and the
+surface adds one more rule: no introspection. Each problem line names the
+document's ID. A runner without a `documentProblems` function is refused.
 
 ## Exports
 
@@ -63,6 +67,8 @@ isn't valid against the runner's schema, or uses introspection.
 
 Only one form is served: `POST /graphql` with `Content-Type: application/json`,
 answered as `application/json` or `application/graphql-response+json`.
+An `Accept` header counts only for the forms it names (or covers with
+`application/*` or `*/*`) at a `q` above 0.
 
 Outside **development** a request names a registered document by its ID, in the
 persisted-operations plugin's format, and sends no `query`:
@@ -87,14 +93,18 @@ so does a registered ID. In both modes a request with both is refused.
 | `authenticate` says `badInput` (e.g. no tenant chosen) | 400 | `BAD_USER_INPUT` |
 | `authenticate` says `notAllowed` (tenant not in the token) | 403 | `PERMISSION_DENIED` |
 | `authenticate` rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
-| A method other than POST | 405, `Allow: POST` | `BAD_USER_INPUT` |
+| A method other than POST, a GET naming a registered query included | 405, `Allow: POST` | `BAD_USER_INPUT` |
 | A body that isn't `application/json` (multipart included) | 415 | `BAD_USER_INPUT` |
-| An `Accept` with no JSON type | 406 | `BAD_USER_INPUT` |
+| An `Accept` that excludes both answer forms (no JSON type, or `q=0`) | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
 | An unknown ID | 404 | `NOT_FOUND` |
 | Not JSON, a batch, a syntax error, an invalid document, a wrong or missing operation name | 400 | `BAD_USER_INPUT` |
 | A document that ran | 200 | whatever `runner.execute` returned |
+
+These three request-form refusals are for a caller with a valid token; without
+one, every request gets the 401 above whatever its method, type or `Accept`.
+The operation never runs.
 
 The first eight rows (and 413 for a stated length) are answered before any
 of the body is read; a chunked body over the limit is refused as soon as it

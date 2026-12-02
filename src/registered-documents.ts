@@ -1,7 +1,8 @@
-import { GraphQLError, NoSchemaIntrospectionCustomRule, parse, specifiedRules, validate, type GraphQLSchema } from 'graphql';
+import { GraphQLError, NoSchemaIntrospectionCustomRule, parse, validate } from 'graphql';
 import type { Plugin } from 'graphql-yoga';
 import { usePersistedOperations } from '@graphql-yoga/plugin-persisted-operations';
 import { outcomeCode } from 'graphql-command-runner';
+import type { Runner } from './run-with-runner-plugin.ts';
 
 /** The modes a service runs in. Only `development` runs documents that aren't registered. */
 export type Mode = 'development' | 'test' | 'production';
@@ -19,23 +20,32 @@ const NOT_FOUND = { code: outcomeCode('notFound', 'graphql') };
 const BAD_INPUT = { code: outcomeCode('badInput', 'graphql') };
 
 /**
- * Checks every registered document once, up front: it must parse, be valid
- * against the schema, and use no introspection (`__schema`, `__type`), since
- * production refuses introspection and a registered document runs in
- * production. Returns the problems, one line each.
+ * Checks every registered document once, up front, in every mode. The
+ * runner's own rule (`runner.documentProblems`: it parses, is valid against
+ * the schema, and holds exactly one operation) is used as it is. On top of
+ * that a registered document must use no introspection (`__schema`,
+ * `__type`), since production refuses introspection and a registered
+ * document runs in production. Returns the problems, one line each, naming the
+ * document.
  */
-export function registeredDocumentProblems(schema: GraphQLSchema, documents: ReadonlyMap<string, string>): string[] {
+export function registeredDocumentProblems(runner: Pick<Runner, 'schema' | 'documentProblems'>, documents: ReadonlyMap<string, string>): string[] {
   const problems: string[] = [];
   for (const [id, text] of documents) {
-    let document;
+    const name = `registered document ${JSON.stringify(id)}`;
+    let found: unknown;
     try {
-      document = parse(text);
+      found = runner.documentProblems(text);
     } catch (error) {
-      problems.push(`registered document ${JSON.stringify(id)} doesn't parse: ${error instanceof Error ? error.message : String(error)}`);
+      found = [`the runner couldn't check it: ${error instanceof Error ? error.message : String(error)}`];
+    }
+    if (!Array.isArray(found)) found = ['the runner returned no list of problems for it'];
+    if ((found as string[]).length) {
+      for (const problem of found as string[]) problems.push(`${name}: ${problem}`);
       continue;
     }
-    for (const error of validate(schema, document, [...specifiedRules, NoSchemaIntrospectionCustomRule])) {
-      problems.push(`registered document ${JSON.stringify(id)}: ${error.message}`);
+    // The runner found it sound, so it parses; only introspection is left.
+    for (const error of validate(runner.schema, parse(text), [NoSchemaIntrospectionCustomRule])) {
+      problems.push(`${name}: ${error.message}`);
     }
   }
   return problems;

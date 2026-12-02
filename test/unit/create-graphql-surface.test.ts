@@ -39,15 +39,45 @@ describe('createGraphqlSurface', () => {
 
   it('refuses a registered document that uses introspection, in either mode', () => {
     for (const mode of ['production', 'development'] as const) {
-      for (const text of ['{ __schema { types { name } } }', '{ whoami { userId } __type(name: "Query") { name } }']) {
+      for (const text of ['{ __schema { types { name } } }', '{ __type(name: "Query") { name } }']) {
         assert.throws(() => createGraphqlSurface({ runner, authenticate, mode, registeredDocuments: { intro: text } }), /registered document "intro".*introspection/s);
       }
     }
   });
 
   it('refuses a registered document that does not parse or is not valid against the schema', () => {
-    assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { broken: '{ whoami {' } }), /"broken" doesn't parse/);
+    assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { broken: '{ whoami {' } }), /"broken": it doesn't parse/);
     assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { wrong: '{ nope }' } }), /"wrong": Cannot query field "nope"/);
+  });
+
+  it('refuses to start on a registered document that runs more than one operation, in every mode, naming it', () => {
+    const documents = {
+      two: '{ whoami { userId } echo(text: "x") }',
+      aliased: '{ a: whoami { userId } b: whoami { userId } }',
+      mutations: 'mutation { one: addNote(body: "a") { id } two: addNote(body: "b") { id } }',
+    };
+    for (const mode of [undefined, 'production', 'test', 'development']) {
+      for (const [id, text] of Object.entries(documents)) {
+        assert.throws(
+          () => createGraphqlSurface({ runner, authenticate, mode, registeredDocuments: { fine: '{ whoami { userId } }', [id]: text } }),
+          (e: unknown) => e instanceof TypeError && e.message.includes(JSON.stringify(id)) && !e.message.includes('"fine"'),
+          `${mode} ${id}`,
+        );
+      }
+    }
+    // Exactly what the runner says is what the surface reports.
+    const [problem] = runner.documentProblems(documents.two);
+    assert.ok(problem);
+    assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { two: documents.two } }), (e: unknown) => e instanceof TypeError && e.message.includes(problem));
+  });
+
+  it('uses the runner’s rule, whatever it is, and refuses a runner that has none', () => {
+    const strict = { schema: runner.schema, execute: runner.execute, documentProblems: (d: unknown) => (String(d).includes('whoami') ? ['no whoami here'] : []) };
+    assert.throws(() => createGraphqlSurface({ runner: strict as never, authenticate, registeredDocuments: { w: '{ whoami { userId } }' } }), /"w": no whoami here/);
+    assert.doesNotThrow(() => createGraphqlSurface({ runner: strict as never, authenticate, registeredDocuments: { e: '{ echo(text: "x") }' } }));
+    const throwing = { ...strict, documentProblems: () => { throw new Error('boom'); } };
+    assert.throws(() => createGraphqlSurface({ runner: throwing as never, authenticate, registeredDocuments: { e: '{ echo(text: "x") }' } }), /"e": the runner couldn't check it: boom/);
+    assert.throws(() => createGraphqlSurface({ runner: { schema: runner.schema, execute: runner.execute } as never, authenticate }), /documentProblems/);
   });
 
   it('accepts __typename in a registered document', () => {
@@ -68,6 +98,7 @@ describe('one execution path', () => {
   const logger = memoryLogger();
   const standIn = {
     schema,
+    documentProblems: () => [],
     async execute(request: ExecuteRequest): Promise<ExecutionResult> {
       seen.push(request);
       if (answer) return answer(request);

@@ -4,7 +4,7 @@ import { MASKED_MESSAGE, outcomeCode, type CommandRunner, type Logger } from 'gr
 import { callerOf } from './authenticate-plugin.ts';
 import { markExecuted } from './error-codes-plugin.ts';
 
-export type Runner = Pick<CommandRunner, 'schema' | 'execute'>;
+export type Runner = Pick<CommandRunner, 'schema' | 'execute' | 'documentProblems'>;
 
 /**
  * Every document Yoga has parsed and validated runs through `runner.execute`,
