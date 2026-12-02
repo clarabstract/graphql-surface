@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "The GraphQL endpoint of a service: GraphQL Yoga with the token check before any body is read, registered documents only in production, a request body limit, and every document run by the command runner",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.15"
