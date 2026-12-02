@@ -159,8 +159,11 @@ async function send(req: IncomingMessage, res: ServerResponse, response: Respons
   }
   if (res.headersSent || res.writableEnded || res.destroyed) return;
   // HTTP/2 forbids the header: there it only marks, for this function, an answer that ends its stream.
+  const endsStream = req.httpVersionMajor === 2 && headers['connection'] === 'close';
   if (req.httpVersionMajor === 2) delete headers['connection'];
   headers['content-length'] = String(body.byteLength);
   res.writeHead(status, headers);
   res.end(req.method === 'HEAD' ? undefined : body);
+  // Over HTTP/2 a HEAD's stream can only be ended once its answer has been.
+  if (endsStream && req.method === 'HEAD') closeConnectionAfterAnswer(req, res);
 }

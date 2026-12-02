@@ -5,6 +5,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http2 from 'node:http2';
+import net from 'node:net';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createGraphqlSurface } from '../../src/index.ts';
@@ -113,6 +114,45 @@ describe('the surface over HTTP/2', () => {
     assert.equal(session.closed || session.destroyed, false);
     assert.equal((await call(session, { authorization: 'Bearer member-1' }, WHOAMI)).status, 200, 'the next call on the session is served');
     assert.equal(serverSessions.length, 1);
+  });
+
+  it('resets a HEAD without a token that carries a body it never ends', async () => {
+    // Frames by hand: Node's client would end the stream itself on a HEAD's answer.
+    const socket = net.connect((server.address() as AddressInfo).port, '127.0.0.1');
+    const frame = (type: number, flags: number, id: number, payload: Buffer = Buffer.alloc(0)) => {
+      const head = Buffer.alloc(9);
+      head.writeUIntBE(payload.length, 0, 3);
+      head.writeUInt8(type, 3);
+      head.writeUInt8(flags, 4);
+      head.writeUInt32BE(id, 5);
+      return Buffer.concat([head, payload]);
+    };
+    const resets = new Map<number, number>();
+    let buffered = Buffer.alloc(0);
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buffered = Buffer.concat([buffered, chunk]);
+      while (buffered.length >= 9 && buffered.length >= 9 + buffered.readUIntBE(0, 3)) {
+        const length = buffered.readUIntBE(0, 3);
+        const [type, flags, id] = [buffered.readUInt8(3), buffered.readUInt8(4), buffered.readUInt32BE(5) & 0x7fffffff];
+        if (type === 4 && !(flags & 1)) socket.write(frame(4, 1, 0));
+        if (type === 3) resets.set(id, buffered.readUInt32BE(9));
+        buffered = buffered.subarray(9 + length);
+      }
+    });
+    try {
+      socket.write(Buffer.concat([Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'), frame(4, 0, 0)]));
+      const field = (name: string, value: string) => Buffer.concat([Buffer.from([0, name.length]), Buffer.from(name), Buffer.from([value.length]), Buffer.from(value)]);
+      const headers = Buffer.concat([field(':method', 'HEAD'), field(':scheme', 'http'), field(':path', '/graphql'), field(':authority', 'x')]);
+      for (const id of [1, 3, 5]) {
+        socket.write(frame(1, 0x4, id, headers));
+        socket.write(frame(0, 0, id, Buffer.alloc(16 * KiB, 'a')));
+      }
+      for (let i = 0; i < 100 && resets.size < 3; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.deepEqual([...resets], [[1, 0], [3, 0], [5, 0]], 'each stream was reset with NO_ERROR though its body never ended');
+    } finally {
+      socket.destroy();
+    }
   });
 
   it('refuses a body over the limit, with or without a stated length, and ends its stream', async () => {
