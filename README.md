@@ -262,15 +262,3 @@ The siblings are installed as copies, not symlinks (`install-links=true` in
 refresh a copy when only its files change, so after rebuilding
 `pg-tenant-guard`, `graphql-command-runner` or `jwt-tenant-auth`, run
 `npm run refresh-siblings`. `npm test` refuses to run against stale copies.
-
-## Design notes
-
-In the ideas vault (`C:\agents\ideas`):
-
-- `framework/how-it-works/surfaces.md`: "GraphQL server", "One execution path", "Error codes"
-- `framework/how-it-works/auth.md`: "One function, each adapter's own hook"
-
-Spike results it builds on: `C:\agents\solutions\framework-runtime\SPIKES.md`,
-"Reject before parsing" and "The limits". The plan is
-`C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`, component
-`graphql-surface`.
