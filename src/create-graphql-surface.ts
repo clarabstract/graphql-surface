@@ -3,7 +3,7 @@ import { isSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
 import { MASKED_MESSAGE, consoleLogger, errorDetails, neverThrowingLogger, outcomeCode, type Logger } from 'graphql-command-runner';
 import type { Authenticate } from 'jwt-tenant-auth';
-import { answerAndClose, closeConnectionAfterAnswer, requestPath, takeRequestInTurn } from 'node-http-refusal';
+import { closeConnectionAfterAnswer, readMaxRequestBodySize, takeRequestInTurn } from 'node-http-refusal';
 import { useAuthenticateFirst } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
@@ -15,7 +15,6 @@ import { useRunnerExecute, type Runner } from './run-with-runner-plugin.ts';
 import { yogaLogger } from './yoga-logger.ts';
 
 export const GRAPHQL_PATH = '/graphql';
-export const DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024;
 
 export interface GraphqlSurfaceOptions {
   /** The command runner: its schema, and its `execute`, which runs every document. */
@@ -37,6 +36,7 @@ export interface GraphqlSurfaceOptions {
 
 export interface GraphqlSurface {
   readonly path: '/graphql';
+  /** The request listener for `path`, for both `request` and `checkContinue`. It serves any request it is given: mount it at `path` exactly. */
   handle(req: IncomingMessage, res: ServerResponse): void | Promise<void>;
 }
 
@@ -69,10 +69,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   }
   if (typeof options?.authenticate !== 'function') problems.push('authenticate must be a function');
   const anyDocument = runsAnyDocument(options?.mode);
-  const maxRequestBodySize = options?.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
-  if (!Number.isSafeInteger(maxRequestBodySize) || maxRequestBodySize < 1) {
-    problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
-  }
+  const maxRequestBodySize = readMaxRequestBodySize(options?.maxRequestBodySize, problems);
   const documents = readDocuments(options?.registeredDocuments, problems);
   if (problems.length === 0) problems.push(...registeredDocumentProblems(runner, documents));
   if (problems.length) throw new TypeError(`The GraphQL surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
@@ -109,12 +106,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   });
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    // The host routes only /graphql here; anything else is refused rather
-    // than left to Yoga's looser endpoint match.
-    if (requestPath(req.url) !== GRAPHQL_PATH) {
-      answerAndClose(req, res, 404);
-      return;
-    }
+
     // Yoga builds the request's URL from the Host header before any hook
     // runs, and a malformed one throws there. The surface never uses Host
     // (the service's public address comes from its settings), so it gets a

@@ -1,7 +1,6 @@
 export {
   createGraphqlSurface,
   GRAPHQL_PATH,
-  DEFAULT_MAX_REQUEST_BODY_SIZE,
   type GraphqlSurface,
   type GraphqlSurfaceOptions,
 } from './create-graphql-surface.ts';

@@ -65,9 +65,19 @@ for (const mode of ['production', 'development'] as const) {
       assert.equal(calls.length, before);
     });
 
-    it('answers a POST whose body is not JSON with 415, and runs nothing', async () => {
+    it('answers a POST whose body is not JSON in UTF-8 with 415, and runs nothing', async () => {
       const before = calls.length;
-      for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'application/graphql', 'multipart/form-data; boundary=x', 'application/jsonx', 'text/json', 'application/json, text/plain']) {
+      for (const type of [
+        'text/plain',
+        'application/x-www-form-urlencoded',
+        'application/graphql',
+        'multipart/form-data; boundary=x',
+        'application/jsonx',
+        'text/json',
+        'application/json, text/plain',
+        'application/json; charset=iso-8859-1',
+        'application/json; charset=utf-16',
+      ]) {
         assertBadInput(await send(http_.port, 'POST', { ...valid, 'content-type': type }, byId('add-note-v1')), 415, type);
       }
       assertBadInput(await send(http_.port, 'POST', valid, byId('add-note-v1')), 415, 'no content type');
@@ -91,11 +101,26 @@ for (const mode of ['production', 'development'] as const) {
       assert.equal(calls.length, before);
     });
 
-    it('still answers when Accept names a form it can answer in', async () => {
-      for (const accept of ['*/*', 'application/*', 'application/json', 'application/graphql-response+json', 'text/html, application/json;q=0.5', 'application/json;q=0.001', '']) {
-        const headers = { ...valid, 'content-type': 'application/json', ...(accept ? { accept } : {}) };
+    it('still answers when Accept names a form it can answer in, in that form', async () => {
+      const json = 'application/json';
+      const graphqlResponse = 'application/graphql-response+json';
+      for (const [accept, answered] of [
+        ['*/*', json],
+        ['application/*', json],
+        ['application/json', json],
+        ['application/graphql-response+json', graphqlResponse],
+        ['text/html, application/json;q=0.5', json],
+        ['application/json;q=0.001', json],
+        ['', json],
+        ['application/json; charset=utf-8', json],
+        // JSON ruled out, but a range still covers the other form.
+        ['application/json;q=0, */*', graphqlResponse],
+        ['application/json;q=0, application/*', graphqlResponse],
+      ]) {
+        const headers = { ...valid, 'content-type': 'application/json; charset=UTF-8', ...(accept ? { accept } : {}) };
         const result = await send(http_.port, 'POST', headers, byId('whoami-v1'));
         assert.equal(result.status, 200, accept);
+        assert.equal(result.headers['content-type']?.split(';')[0], answered, accept);
       }
     });
 

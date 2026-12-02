@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphQLError, buildSchema, type DocumentNode, type ExecutionResult } from 'graphql';
 import type { ExecuteRequest } from 'graphql-command-runner';
-import { createGraphqlSurface, DEFAULT_MAX_REQUEST_BODY_SIZE, GRAPHQL_PATH } from '../../src/index.ts';
+import { createGraphqlSurface, GRAPHQL_PATH } from '../../src/index.ts';
 import { SERVICE_NAME, createRunner } from '../fixtures/service.ts';
 import { post, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
@@ -16,7 +16,6 @@ describe('createGraphqlSurface', () => {
     assert.equal(surface.path, '/graphql');
     assert.equal(GRAPHQL_PATH, '/graphql');
     assert.equal(typeof surface.handle, 'function');
-    assert.equal(DEFAULT_MAX_REQUEST_BODY_SIZE, 1024 * 1024);
   });
 
   it('refuses options it cannot serve, naming every problem', () => {

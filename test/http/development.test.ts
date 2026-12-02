@@ -266,11 +266,7 @@ describe('development mode over HTTP', () => {
       await preflight.arrayBuffer();
       assert.equal(preflight.status, 405);
       assert.equal(preflight.headers.get('access-control-allow-origin'), null);
-      for (const path of ['/', '/health', '/ready', '/graphql/', '/graphqlx', '/x/graphql']) {
-        const response = await fetch(`${http_.url}${path}`, { headers: { authorization: 'Bearer member-1', accept: 'text/html' } });
-        assert.equal(response.status, 404, path);
-        assert.equal(await response.text(), '', path);
-      }
+      // Other paths (/, /health, /graphqlx) never reach the surface: the router sends it /graphql only.
     });
 
     it('has no health check, even for a token holder, whatever the URL ends with', async () => {

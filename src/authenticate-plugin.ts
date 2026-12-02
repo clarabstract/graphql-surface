@@ -1,6 +1,6 @@
 import type { Plugin } from 'graphql-yoga';
 import { errorDetails, type Caller, type Logger } from 'graphql-command-runner';
-import { logAuthenticateFailure, type Authenticate } from 'jwt-tenant-auth';
+import { callerOrRefusal, type Authenticate } from 'jwt-tenant-auth';
 import { internalRefusal, refusal } from './responses.ts';
 
 // A module-private key, so nothing a request carries can name it.
@@ -11,8 +11,6 @@ export function callerOf(context: unknown): Caller | undefined {
   if (context === null || typeof context !== 'object') return undefined;
   return (context as { [CALLER]?: Caller })[CALLER];
 }
-
-const REFUSED_OUTCOMES = new Set(['unauthenticated', 'badInput', 'notAllowed']);
 
 /**
  * The token check, in Yoga's `onRequest`, which runs before anything reads
@@ -27,30 +25,14 @@ const REFUSED_OUTCOMES = new Set(['unauthenticated', 'badInput', 'notAllowed']);
 export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger): Plugin {
   type OnRequest = NonNullable<Plugin['onRequest']>;
   const checkToken = async ({ request, serverContext, endResponse, fetchAPI }: Parameters<OnRequest>[0]) => {
-    let result: Awaited<ReturnType<Authenticate>>;
-    try {
-      result = await authenticate(request.headers);
-    } catch (error) {
-      logAuthenticateFailure(logger, error);
-      endResponse(internalRefusal(fetchAPI));
-      return;
-    }
-    if (result?.ok === true && result.caller !== null && typeof result.caller === 'object') {
-      (serverContext as { [CALLER]?: Caller })[CALLER] = result.caller;
-      return;
-    }
-    if (result?.ok === false && REFUSED_OUTCOMES.has(result.outcome) && typeof result.message === 'string') {
+    const result = await callerOrRefusal(() => authenticate(request.headers), logger);
+    if (result.ok) (serverContext as { [CALLER]?: Caller })[CALLER] = result.caller;
+    else if (result.outcome === 'internal') endResponse(internalRefusal(fetchAPI));
+    else {
       endResponse(
         refusal(fetchAPI, result.outcome, result.message, result.outcome === 'unauthenticated' ? { headers: { 'www-authenticate': 'Bearer' } } : {}),
       );
-      return;
     }
-    // Fail closed on anything authenticate shouldn't return.
-    logger.error('authenticate returned something that is neither a caller nor a refusal', {
-      ok: (result as { ok?: unknown } | undefined)?.ok,
-      outcome: (result as { outcome?: unknown } | undefined)?.outcome,
-    });
-    endResponse(internalRefusal(fetchAPI));
   };
   const tokenCheck: Plugin = {
     async onRequest(payload) {

@@ -28,11 +28,11 @@ const graphql = createGraphqlSurface({
   mode: settings.mode,                     // the service's one mode: exactly 'development' runs any document
   registeredDocuments: { 'whoami-v1': '{ whoami { userId } }' }, // ID -> document text
   maxRequestBodySize: 1024 * 1024,         // the default
-  logger,                                  // { error, warn }; console by default
+  logger,                                  // { error, warn }; console by default; one that throws is ignored
 });
 
 // In the host's router:
-if (path === graphql.path) return graphql.handle(req, res);
+if (path === graphql.path) return graphql.handle(req, res);   // that exact path only
 // And on the server, so that Node doesn't answer `Expect: 100-continue` itself:
 server.on('checkContinue', route);   // route ends up in graphql.handle for /graphql
 ```
@@ -56,7 +56,6 @@ document's ID. A runner without a `documentProblems` function is refused.
 | --- | --- |
 | `createGraphqlSurface(options)` | Returns `{ path: '/graphql', handle(req, res) }` |
 | `GRAPHQL_PATH` | `'/graphql'` |
-| `DEFAULT_MAX_REQUEST_BODY_SIZE` | `1048576` |
 | `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate` (jwt-tenant-auth's), `Mode`, `Runner` | Types |
 
 The connection handling below (closing after a refusal, taking pipelined
@@ -66,10 +65,16 @@ logging of a token check that throws is jwt-tenant-auth's
 
 ## The request
 
-Only one form is served: `POST /graphql` with `Content-Type: application/json`,
-answered as `application/json` or `application/graphql-response+json`.
-An `Accept` header counts only for the forms it names (or covers with
-`application/*` or `*/*`) at a `q` above 0.
+Only one form is served: `POST /graphql` with `Content-Type: application/json`
+in UTF-8 (a `charset` other than UTF-8 is refused with 415), answered as
+`application/json` or `application/graphql-response+json`. The
+`Content-Type` and `Accept` rules are node-http-refusal's `utf8MediaType` and
+`answerMediaType`, the same as on REST and JSON-RPC: for each answer form,
+the most specific range that covers it must have a `q` above 0. The answer
+takes the first form the `Accept` header lets through, `application/json`
+first, so `Accept: application/json;q=0, */*` is answered as
+`application/graphql-response+json` (Yoga alone would weigh no `q` and
+answer JSON).
 
 Outside **development** a request names a registered document by its ID, in the
 persisted-operations plugin's format, and sends no `query`:
@@ -95,8 +100,8 @@ so does a registered ID. In both modes a request with both is refused.
 | `authenticate` says `notAllowed` (tenant not in the token) | 403 | `PERMISSION_DENIED` |
 | `authenticate` rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
 | A method other than POST, a GET naming a registered query included | 405, `Allow: POST` | `BAD_USER_INPUT` |
-| A body that isn't `application/json` (multipart included) | 415 | `BAD_USER_INPUT` |
-| An `Accept` that excludes both answer forms (no JSON type, or `q=0`) | 406 | `BAD_USER_INPUT` |
+| A body that isn't `application/json` in UTF-8 (multipart included) | 415 | `BAD_USER_INPUT` |
+| An `Accept` that rules out both answer forms (no range covers either at a `q` above 0) | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
 | An unknown ID | 404 | `NOT_FOUND` |
@@ -189,8 +194,9 @@ and logged. A logger that throws is ignored rather than failing the request.
 - **Off:** GraphiQL, the landing page, CORS, batching, multipart, Yoga's
   request ID header and its own body limit. Error masking is on in both modes,
   with `isDev: false` given explicitly (left out, Yoga reads `NODE_ENV`).
-- `handle` answers 404 with `Connection: close` for any path but `/graphql`,
-  without calling Yoga. The host's router never sends it one.
+- `handle` doesn't look at the path: it serves any request it is given, so a
+  router must send it `/graphql` only, as the host's does (Yoga's own
+  endpoint match is looser). The JSON-RPC and MCP surfaces work the same way.
 - **The Host header** is replaced with `localhost` before Yoga sees the
   request, since Yoga builds a URL from it and throws on a malformed one.
 

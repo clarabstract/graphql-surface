@@ -2,6 +2,7 @@ import net from 'node:net';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AuthenticateResult, RequestHeaders } from 'jwt-tenant-auth';
+import { answerAndClose, requestPath } from 'node-http-refusal';
 import { createGraphqlSurface, type GraphqlSurfaceOptions } from '../../src/index.ts';
 import { newWire } from '../fixtures/service.ts';
 
@@ -58,13 +59,17 @@ export async function listen(server: http.Server): Promise<Listening> {
 }
 
 /**
- * A Node server that sends every request to the surface, as the host's router
- * would send /graphql. Like the host, it listens for `checkContinue`, so Node
- * doesn't answer `100 Continue` by itself and the surface decides.
+ * A Node server that sends /graphql to the surface, as the host's router does,
+ * and answers anything else 404. Like the host, it listens for
+ * `checkContinue`, so Node doesn't answer `100 Continue` by itself and the
+ * surface decides.
  */
 export async function serveSurface(options: GraphqlSurfaceOptions): Promise<Listening> {
   const surface = createGraphqlSurface(options);
-  const handle = (req: http.IncomingMessage, res: http.ServerResponse) => void surface.handle(req, res);
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse) => {
+    if (requestPath(req.url) === surface.path) void surface.handle(req, res);
+    else answerAndClose(req, res, 404);
+  };
   const server = http.createServer({ requestTimeout: 30_000 }, handle);
   server.on('checkContinue', handle);
   return listen(server);
