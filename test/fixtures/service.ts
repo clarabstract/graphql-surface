@@ -81,11 +81,9 @@ export const handlers: Record<string, Handler> = {
 /**
  * A postgres.js stand-in: the startup wall check finds nothing, and a
  * transaction runs its callback. pg-tenant-guard's opening query (it sets the
- * tenant, user, roles and search_path, given as parameters) and its closing
- * state check are answered as Postgres would answer them on a clean
- * connection: the settings it set, the login as the role, the transaction's
- * read-only mode, one transaction start time, no temporary schema and no held
- * cursors.
+ * tenant, user and roles, given as parameters) and its closing state check are
+ * answered as Postgres would answer them on a clean connection: the settings
+ * it set, one transaction start time, no temporary tables and no held cursors.
  */
 function fakeSql(): Sql {
   let transactions = 0;
@@ -93,19 +91,14 @@ function fakeSql(): Sql {
     async unsafe() {
       return [];
     },
-    async begin(mode: string, fn: (tx: unknown) => Promise<unknown>) {
+    async begin(_mode: string, fn: (tx: unknown) => Promise<unknown>) {
       const state: Record<string, unknown> = {
         tenant_id: null,
         user_id: null,
         roles: null,
-        search_path: null,
-        db_role: 'service',
-        login: 'service',
-        read_only: mode === 'read only' ? 'on' : 'off',
         // The transaction's start time, which marks it as the same transaction.
         xact_start: `${1_700_000_000 + ++transactions}.000001`,
-        temp_schema: false,
-        temp_objects: 0,
+        temp_tables: 0,
         held_cursors: 0,
       };
       // The wall check first asks for the server's version (it needs 15 or later): this is 18.
@@ -113,8 +106,8 @@ function fakeSql(): Sql {
         Promise.resolve(Object.assign(strings?.join('').includes('server_version_num') ? [{ num: 180000, version: '18.0' }] : [], { count: 0 }));
       tx.unsafe = async (text: string, params: unknown[] = []) => {
         if (text.includes('set_config')) {
-          [, state.tenant_id, , state.user_id, , state.roles, state.search_path] = params;
-          return [{ session_tenant_id: null, session_user_id: null, session_roles: null, ...state }];
+          [, state.tenant_id, , state.user_id, , state.roles] = params;
+          return [{ xact_start: state.xact_start }];
         }
         // The closing state check; anything else (the startup wall check) finds nothing.
         if (text.includes("current_setting('app.tenant_id', true) as tenant_id")) return [{ ...state }];
