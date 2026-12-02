@@ -13,10 +13,10 @@ import type { AuthenticateResult, RequestHeaders } from 'jwt-tenant-auth';
 import { SERVICE_NAME, createRunner } from '../fixtures/service.ts';
 import { exchange, requestHead, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
-import { DISCARD_MAX_BYTES, DISCARD_MAX_MS, MAX_WAITING_REQUESTS } from '../../src/index.ts';
+import { MAX_WAITING_REQUESTS } from '../../src/index.ts';
 
-/** Scheduling slack on top of the one-second bound. */
-const SLACK_MS = 300;
+/** The longest a refused connection may stay open, from when it opened: scheduling slack only. */
+const CLOSE_MS = 300;
 /** The most the event loop may stall while one connection floods. */
 const MAX_LOOP_DELAY_MS = 200;
 /** One socket read: Node reads at most 64 KiB at a time. */
@@ -64,7 +64,7 @@ interface Flood {
  * attacker would.
  */
 function flood(port: number, first: string, filler: Buffer, options: { afterAnswer: boolean; ms?: number }): Promise<Flood> {
-  const { afterAnswer, ms = DISCARD_MAX_MS + 1500 } = options;
+  const { afterAnswer, ms = 1500 } = options;
   return new Promise((resolve) => {
     const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
     const start = performance.now();
@@ -148,7 +148,7 @@ describe('a flood on one connection', () => {
   const tokenless = `${requestHead({ 'Content-Length': '0' })}`;
 
   describe('after a refusal', () => {
-    it('parses none of the requests pipelined after it, and stays within the second and the MiB', async () => {
+    it('parses none of the requests pipelined after it, and closes at once', async () => {
       const start = http_.connections.length;
       const { result, maxDelayMs } = await loopDelayDuring(async () => {
         const sent = await flood(http_.port, tokenless, fill(PIPELINED), { afterAnswer: true });
@@ -160,9 +160,9 @@ describe('a flood on one connection', () => {
       assert.ok(maxDelayMs < MAX_LOOP_DELAY_MS, `the event loop stalled for ${Math.round(maxDelayMs)} ms`);
       assert.ok(side.closedAt !== undefined, 'the server closed the connection');
       const lived = side.closedAt - side.openedAt;
-      assert.ok(lived <= DISCARD_MAX_MS + SLACK_MS, `the connection lived ${Math.round(lived)} ms`);
+      assert.ok(lived <= CLOSE_MS, `the connection lived ${Math.round(lived)} ms`);
       const read = side.socket.bytesRead - Buffer.byteLength(tokenless);
-      assert.ok(read <= DISCARD_MAX_BYTES, `read ${read} bytes after the refusal`);
+      assert.ok(read <= READ_BYTES, `read ${read} bytes after the refusal`);
     });
 
     it('costs no more with twenty such connections at once', async () => {
@@ -180,11 +180,11 @@ describe('a flood on one connection', () => {
       assert.equal(framed, 20, `the server framed ${framed - 20} requests after the refusals`);
       assert.ok(maxDelayMs < MAX_LOOP_DELAY_MS * 2, `the event loop stalled for ${Math.round(maxDelayMs)} ms`);
       for (const side of result.sides) {
-        assert.ok(side.closedAt !== undefined && side.closedAt - side.openedAt <= DISCARD_MAX_MS + SLACK_MS * 2, 'each closed within the second');
+        assert.ok(side.closedAt !== undefined && side.closedAt - side.openedAt <= CLOSE_MS * 2, 'each closed at once');
       }
     });
 
-    it('treats a chunked body in tiny chunks as raw bytes, at no cost per chunk', async () => {
+    it('reads no more of a chunked body in tiny chunks once refused', async () => {
       const head = requestHead({ 'Transfer-Encoding': 'chunked' });
       const start = http_.connections.length;
       const { result, maxDelayMs } = await loopDelayDuring(async () => {
@@ -198,8 +198,8 @@ describe('a flood on one connection', () => {
       );
       assert.ok(maxDelayMs < MAX_LOOP_DELAY_MS, `the event loop stalled for ${Math.round(maxDelayMs)} ms`);
       for (const side of result.sides) {
-        assert.ok(side.closedAt !== undefined && side.closedAt - side.openedAt <= DISCARD_MAX_MS + SLACK_MS, 'each closed within the second');
-        assert.ok(side.socket.bytesRead - Buffer.byteLength(head) <= DISCARD_MAX_BYTES);
+        assert.ok(side.closedAt !== undefined && side.closedAt - side.openedAt <= CLOSE_MS, 'each closed at once');
+        assert.ok(side.socket.bytesRead - Buffer.byteLength(head) <= READ_BYTES);
       }
     });
   });
@@ -213,7 +213,7 @@ describe('a flood on one connection', () => {
       });
       const { side } = result;
       assert.ok(side.closedAt !== undefined, 'the server closed the connection');
-      assert.ok(side.closedAt - side.openedAt <= DISCARD_MAX_MS + SLACK_MS, `the connection lived ${Math.round(side.closedAt - side.openedAt)} ms`);
+      assert.ok(side.closedAt - side.openedAt <= CLOSE_MS, `the connection lived ${Math.round(side.closedAt - side.openedAt)} ms`);
       assert.ok(side.requests <= 1 + 2 * MAX_REQUESTS_PER_READ, `the server framed ${side.requests} requests`);
       assert.ok(maxDelayMs < MAX_LOOP_DELAY_MS, `the event loop stalled for ${Math.round(maxDelayMs)} ms`);
     });

@@ -4,7 +4,7 @@ import { createYoga } from 'graphql-yoga';
 import { MASKED_MESSAGE, outcomeCode, type Logger } from 'graphql-command-runner';
 import { useAuthenticateFirst, type Authenticate } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
-import { assertConnectionInternals, closeConnectionAfterAnswer, takeRequestInTurn } from './connection.ts';
+import { closeConnectionAfterAnswer, takeRequestInTurn } from './connection.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
 import { useTableErrorCodes } from './error-codes-plugin.ts';
 import { registeredDocumentProblems, runsAnyDocument, useRegisteredDocuments } from './registered-documents.ts';
@@ -85,8 +85,6 @@ function readDocuments(given: unknown, problems: string[]): Map<string, string> 
  * introspection.
  */
 export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSurface {
-  // Fails loudly on a Node that lacks what the connection handling relies on.
-  assertConnectionInternals();
   const problems: string[] = [];
   const runner = options?.runner;
   if (!runner || !isSchema(runner.schema) || typeof runner.execute !== 'function' || typeof runner.documentProblems !== 'function') {
@@ -137,7 +135,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
     const url = req.url ?? '/';
     const query = url.indexOf('?');
     if ((query === -1 ? url : url.slice(0, query)) !== GRAPHQL_PATH) {
-      closeConnectionAfterAnswer(req);
+      closeConnectionAfterAnswer(req, res);
       res.writeHead(404, { 'content-length': '0', connection: 'close' }).end();
       return;
     }
@@ -169,11 +167,11 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
 /**
  * Writes Yoga's answer to Node's response. Done here rather than by Yoga's
  * own request listener, which answers anything thrown outside a hook with
- * the error's stack as the body. An answer that closes the connection gets
- * the bounded discard, so it reaches a client still sending its body.
+ * the error's stack as the body. An answer with `Connection: close` ends the
+ * connection once it is written.
  */
 async function send(req: IncomingMessage, res: ServerResponse, response: Response, logger: Logger): Promise<void> {
-  if (response.headers.get('connection')?.toLowerCase() === 'close') closeConnectionAfterAnswer(req);
+  if (response.headers.get('connection')?.toLowerCase() === 'close') closeConnectionAfterAnswer(req, res);
   let status = response.status;
   const headers: Record<string, string> = {};
   let body: Buffer;
@@ -184,7 +182,7 @@ async function send(req: IncomingMessage, res: ServerResponse, response: Respons
     });
   } catch (error) {
     logger.error('could not read the GraphQL answer', { error: errorDetails(error) });
-    closeConnectionAfterAnswer(req);
+    closeConnectionAfterAnswer(req, res);
     status = 500;
     body = Buffer.from(JSON.stringify({ errors: [{ message: MASKED_MESSAGE, extensions: { code: outcomeCode('internal', 'graphql') } }] }));
     headers['content-type'] = 'application/json; charset=utf-8';

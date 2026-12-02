@@ -1,6 +1,5 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import { GraphQLError, buildSchema, type DocumentNode, type ExecutionResult } from 'graphql';
 import type { ExecuteRequest } from 'graphql-command-runner';
 import { createGraphqlSurface, DEFAULT_MAX_REQUEST_BODY_SIZE, GRAPHQL_PATH } from '../../src/index.ts';
@@ -36,18 +35,6 @@ describe('createGraphqlSurface', () => {
     assert.throws(() => createGraphqlSurface({ runner, authenticate, registeredDocuments: { a: 1 as never, '': '{ whoami { userId } }' } }), (e: unknown) =>
       e instanceof TypeError && /"a" is not text/.test(e.message) && /empty ID/.test(e.message),
     );
-  });
-
-  it('refuses to start on a Node whose sockets have no destroySoon, which the discard after a refusal relies on', () => {
-    const prototype = net.Socket.prototype as { destroySoon?: unknown };
-    const original = prototype.destroySoon;
-    try {
-      prototype.destroySoon = undefined;
-      assert.throws(() => createGraphqlSurface({ runner, authenticate }), /destroySoon/);
-    } finally {
-      prototype.destroySoon = original;
-    }
-    assert.doesNotThrow(() => createGraphqlSurface({ runner, authenticate }));
   });
 
   it('refuses a registered document that uses introspection, in either mode', () => {

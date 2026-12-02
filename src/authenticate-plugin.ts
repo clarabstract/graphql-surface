@@ -23,9 +23,9 @@ const REFUSED_OUTCOMES = new Set(['unauthenticated', 'badInput', 'notAllowed']);
  * Yoga's own config plugin does), so none of Yoga's built-in request hooks,
  * such as the health check, answers a request before the token is checked.
  *
- * A refusal answers at once with `Connection: close` (the surface then ends
- * the connection with the bounded discard); a caller goes on the request's
- * own server context, which Yoga uses as the GraphQL context.
+ * A refusal answers at once with `Connection: close` (the surface then
+ * destroys the connection once the answer is written); a caller goes on the
+ * request's own server context, which Yoga uses as the GraphQL context.
  */
 export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger): Plugin {
   type OnRequest = NonNullable<Plugin['onRequest']>;
@@ -34,7 +34,7 @@ export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger)
     try {
       result = await authenticate(request.headers);
     } catch (error) {
-      logAuthenticateFailure(logger, error, request.headers.get('authorization'));
+      logAuthenticateFailure(logger, error);
       endResponse(internalRefusal(fetchAPI));
       return;
     }

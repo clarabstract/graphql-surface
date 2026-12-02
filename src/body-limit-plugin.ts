@@ -8,14 +8,13 @@ import { errorDetails, internalRefusal, refusal, surfaceError } from './response
 const EXPECTS_CONTINUE = /(?:^|\W)100-continue(?:$|\W)/i;
 
 /**
- * Sends `100 Continue` to a request that asked for it, unless something was
- * already sent. The host's server listens for `checkContinue`, so Node sends
- * none by itself; a refused request never gets here.
+ * Sends `100 Continue` to a request that asked for it. The server must route
+ * `checkContinue` to the surface, so that Node sends none by itself; a
+ * refused request never gets here.
  */
 function continueIfAsked({ req, res }: { req?: IncomingMessage; res?: ServerResponse }): void {
   if (!req || !res || req.httpVersion !== '1.1' || !EXPECTS_CONTINUE.test(req.headers.expect ?? '')) return;
-  // `_sent100` is set by Node's own writeContinue, including the one it sends when nothing listens for checkContinue.
-  if ((res as { _sent100?: boolean })._sent100 || res.headersSent || res.writableEnded) return;
+  if (res.headersSent || res.writableEnded) return;
   res.writeContinue();
 }
 
@@ -24,8 +23,8 @@ function continueIfAsked({ req, res }: { req?: IncomingMessage; res?: ServerResp
 // source, which ends the Node request's async iterator, which destroys the
 // request and with it the socket: the client gets no answer at all. This
 // limiter just stops reading, so Yoga can answer 413, and every 413 carries
-// `Connection: close`, so the surface ends the connection with the bounded
-// discard (src/connection.ts) rather than read the rest of the body.
+// `Connection: close`, so the surface closes the connection once it is written
+// rather than read the rest of the body.
 
 export const TOO_LARGE_MESSAGE = 'The request body is too large.';
 
