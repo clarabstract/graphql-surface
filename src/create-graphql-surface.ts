@@ -1,15 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
-import { MASKED_MESSAGE, outcomeCode, type Logger } from 'graphql-command-runner';
-import { useAuthenticateFirst, type Authenticate } from './authenticate-plugin.ts';
+import { MASKED_MESSAGE, consoleLogger, errorDetails, neverThrowingLogger, outcomeCode, type Logger } from 'graphql-command-runner';
+import type { Authenticate } from 'jwt-tenant-auth';
+import { answerAndClose, closeConnectionAfterAnswer, requestPath, takeRequestInTurn } from 'node-http-refusal';
+import { useAuthenticateFirst } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
-import { closeConnectionAfterAnswer, takeRequestInTurn } from './connection.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
 import { useTableErrorCodes } from './error-codes-plugin.ts';
 import { registeredDocumentProblems, runsAnyDocument, useRegisteredDocuments } from './registered-documents.ts';
 import { useJsonPostOnly } from './request-form-plugin.ts';
-import { errorDetails, internalRefusal } from './responses.ts';
+import { internalRefusal } from './responses.ts';
 import { useRunnerExecute, type Runner } from './run-with-runner-plugin.ts';
 import { yogaLogger } from './yoga-logger.ts';
 
@@ -37,30 +38,6 @@ export interface GraphqlSurfaceOptions {
 export interface GraphqlSurface {
   readonly path: '/graphql';
   handle(req: IncomingMessage, res: ServerResponse): void | Promise<void>;
-}
-
-const consoleLogger: Logger = {
-  error: (message, details) => console.error(message, details ?? ''),
-  warn: (message, details) => console.warn(message, details ?? ''),
-};
-
-/**
- * The service's logger, made safe to call from any hook: a logger that throws
- * would otherwise fail the request, and whatwg-node answers a hook's failure
- * with the error's stack as the body.
- */
-function neverThrows(logger: Logger): Logger {
-  const call = (write: Logger['error'], message: string, details?: Record<string, unknown>) => {
-    try {
-      write.call(logger, message, details);
-    } catch {
-      // Nothing better to do with a log line that can't be written.
-    }
-  };
-  return {
-    error: (message, details) => call(logger.error, message, details),
-    warn: (message, details) => call(logger.warn, message, details),
-  };
 }
 
 function readDocuments(given: unknown, problems: string[]): Map<string, string> {
@@ -100,7 +77,9 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   if (problems.length === 0) problems.push(...registeredDocumentProblems(runner, documents));
   if (problems.length) throw new TypeError(`The GraphQL surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
-  const logger = neverThrows(options.logger ?? consoleLogger);
+  // Safe to call from any hook: a logger that throws would otherwise fail the
+  // request, and whatwg-node answers a hook's failure with the error's stack.
+  const logger = neverThrowingLogger(options.logger ?? consoleLogger);
   const yoga = createYoga({
     schema: runner.schema,
     graphqlEndpoint: GRAPHQL_PATH,
@@ -132,11 +111,8 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // The host routes only /graphql here; anything else is refused rather
     // than left to Yoga's looser endpoint match.
-    const url = req.url ?? '/';
-    const query = url.indexOf('?');
-    if ((query === -1 ? url : url.slice(0, query)) !== GRAPHQL_PATH) {
-      closeConnectionAfterAnswer(req, res);
-      res.writeHead(404, { 'content-length': '0', connection: 'close' }).end();
+    if (requestPath(req.url) !== GRAPHQL_PATH) {
+      answerAndClose(req, res, 404);
       return;
     }
     // Yoga builds the request's URL from the Host header before any hook

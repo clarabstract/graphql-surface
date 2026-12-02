@@ -1,7 +1,7 @@
 import { GraphQLError, type ExecutionResult } from 'graphql';
 import type { Plugin } from 'graphql-yoga';
-import { MASKED_MESSAGE, OUTCOME_CODES, OUTCOMES, type Logger, type Outcome } from 'graphql-command-runner';
-import { STATUS_BY_OUTCOME, errorDetails, httpOfSurfaceError } from './responses.ts';
+import { MASKED_MESSAGE, OUTCOME_CODES, OUTCOMES, errorDetails, type Logger, type Outcome } from 'graphql-command-runner';
+import { STATUS_BY_OUTCOME, httpOfSurfaceError } from './responses.ts';
 
 const OUTCOME_BY_CODE = new Map<unknown, Outcome>(OUTCOMES.map((o) => [OUTCOME_CODES[o].graphql, o]));
 

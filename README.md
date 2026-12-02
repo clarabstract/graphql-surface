@@ -57,12 +57,12 @@ document's ID. A runner without a `documentProblems` function is refused.
 | `createGraphqlSurface(options)` | Returns `{ path: '/graphql', handle(req, res) }` |
 | `GRAPHQL_PATH` | `'/graphql'` |
 | `DEFAULT_MAX_REQUEST_BODY_SIZE` | `1048576` |
-| `closeConnectionAfterAnswer(req, res)` | Destroys the connection once the answer now being written is flushed. For a host's own refusals |
-| `takeRequestInTurn(req, res, handle)` | Runs `handle` only once the request's turn on its connection comes |
-| `MAX_WAITING_REQUESTS` | `8`: the most requests that may wait on a connection behind one not yet answered |
-| `logAuthenticateFailure(logger, error, context?)` | Logs a token check that threw, the way the surface does (below). For a host's own token checks |
-| `ISSUER_KEYS_LOG_INTERVAL_MS` | `30000` |
-| `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate`, `Mode`, `Runner` | Types |
+| `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate` (jwt-tenant-auth's), `Mode`, `Runner` | Types |
+
+The connection handling below (closing after a refusal, taking pipelined
+requests in turn) is [node-http-refusal](../node-http-refusal)'s, and the
+logging of a token check that throws is jwt-tenant-auth's
+`logAuthenticateFailure`; a host imports them from there.
 
 ## The request
 
@@ -128,7 +128,7 @@ connection closed, and the client may see a reset.
 handed to the surface only once the answer before it is written, and never
 after an answer that closes the connection. So a write pipelined behind a
 refusal never runs, and requests that aren't refused are answered in order.
-At most `MAX_WAITING_REQUESTS` (8) may wait behind one not yet answered, such
+At most node-http-refusal's `MAX_WAITING_REQUESTS` (8) may wait behind one not yet answered, such
 as one whose token check is still running; one more drops the connection at
 once, unanswered. What one connection can still make Node parse is the
 socket read under way at that moment (up to 64 KiB: about 2,300 minimal
@@ -137,7 +137,7 @@ Before the token check answers, a body is read only until the request's
 stream buffer (16 KiB) is full.
 
 **Token check failures in the log.** `authenticate` rejecting is a 500, and
-is logged at error with its cause. jwt-tenant-auth's
+is logged by jwt-tenant-auth's `logAuthenticateFailure`: at error with its cause. jwt-tenant-auth's
 `IssuerKeysUnavailableError` (told by its `name`) is different: anyone can
 cause it with a forged token naming a trusted issuer, so it is logged at
 warn with the error's message (which names the key URL) and no stack or

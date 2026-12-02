@@ -13,7 +13,7 @@ import type { AuthenticateResult, RequestHeaders } from 'jwt-tenant-auth';
 import { SERVICE_NAME, createRunner } from '../fixtures/service.ts';
 import { exchange, requestHead, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
-import { MAX_WAITING_REQUESTS } from '../../src/index.ts';
+import { MAX_WAITING_REQUESTS } from 'node-http-refusal';
 
 /** The longest a refused connection may stay open, from when it opened: scheduling slack only. */
 const CLOSE_MS = 300;
@@ -118,7 +118,8 @@ describe('a flood on one connection', () => {
     if (token?.startsWith('slow-')) {
       await new Promise((resolve) => setTimeout(resolve, SLOW_CHECK_MS));
       if (token === 'slow-refused') return { ok: false, outcome: 'unauthenticated', message: 'A valid bearer token is required.' };
-      return { ok: true, caller: auth.callers.get(token.slice('slow-'.length))! };
+      const caller = auth.callers.get(token.slice('slow-'.length))!;
+      return { ok: true, caller, tenants: [caller.tenantId] };
     }
     return auth.authenticate(headers);
   };

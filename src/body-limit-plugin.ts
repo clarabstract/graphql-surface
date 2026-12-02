@@ -1,22 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'graphql-yoga';
-import type { Logger } from 'graphql-command-runner';
+import { errorDetails, type Logger } from 'graphql-command-runner';
+import { sendContinueIfAsked } from 'node-http-refusal';
 import { callerOf } from './authenticate-plugin.ts';
-import { errorDetails, internalRefusal, refusal, surfaceError } from './responses.ts';
-
-// Node's own test for a request that waits for `100 Continue` (HTTP/1.1 only).
-const EXPECTS_CONTINUE = /(?:^|\W)100-continue(?:$|\W)/i;
-
-/**
- * Sends `100 Continue` to a request that asked for it. The server must route
- * `checkContinue` to the surface, so that Node sends none by itself; a
- * refused request never gets here.
- */
-function continueIfAsked({ req, res }: { req?: IncomingMessage; res?: ServerResponse }): void {
-  if (!req || !res || req.httpVersion !== '1.1' || !EXPECTS_CONTINUE.test(req.headers.expect ?? '')) return;
-  if (res.headersSent || res.writableEnded) return;
-  res.writeContinue();
-}
+import { internalRefusal, refusal, surfaceError } from './responses.ts';
 
 // Yoga's own limiter (from @whatwg-node/server) counts a streamed body with
 // `pipeThrough`. When a chunked body crosses the limit, its error cancels the
@@ -61,7 +48,9 @@ export function useRequestBodyLimit(limit: number, logger: Logger): Plugin {
     }
     // Every check the headers allow has passed, the token check first: a
     // caller that asked before sending its body may send it now.
-    if (callerOf(serverContext)) continueIfAsked(serverContext as { req?: IncomingMessage; res?: ServerResponse });
+    // The server must route `checkContinue` to the surface, so that Node sends none by itself.
+    const { req, res } = serverContext as { req?: IncomingMessage; res?: ServerResponse };
+    if (callerOf(serverContext) && req && res) sendContinueIfAsked(req, res);
     const body = request.body;
     if (!body) return;
     const reader = body.getReader();

@@ -263,7 +263,7 @@ export function testAuthenticate(serviceName: string, members = 20) {
     if (token === 'other-tenant') return { ok: false, outcome: 'notAllowed', message: 'The token does not list that tenant.' };
     if (token === 'garbage-result') return { ok: 'yes' } as unknown as AuthenticateResult;
     const caller = token ? callers.get(token) : undefined;
-    if (caller) return { ok: true, caller };
+    if (caller) return { ok: true, caller, tenants: [caller.tenantId] };
     return { ok: false, outcome: 'unauthenticated', message: 'A valid bearer token is required.' };
   };
   return { callers, authenticate, calls: () => calls, seen };

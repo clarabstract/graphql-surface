@@ -32,13 +32,15 @@
   "peerDependencies": {
     "graphql": "16.15.0",
     "graphql-command-runner": "0.1.0",
-    "jwt-tenant-auth": "0.1.0"
+    "jwt-tenant-auth": "0.1.0",
+    "node-http-refusal": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
     "graphql": "16.15.0",
     "graphql-command-runner": "file:../graphql-command-runner",
     "jwt-tenant-auth": "file:../jwt-tenant-auth",
+    "node-http-refusal": "file:../node-http-refusal",
     "typescript": "6.0.3"
   }
 }

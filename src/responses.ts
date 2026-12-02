@@ -39,14 +39,6 @@ export function internalRefusal(fetchAPI: ResponseFetchAPI): Response {
   return refusal(fetchAPI, 'internal', MASKED_MESSAGE);
 }
 
-/** What to log about something thrown: enough to find the cause, never sent to a caller. */
-export function errorDetails(error: unknown): Record<string, unknown> {
-  if (!(error instanceof Error)) return { error };
-  const out: Record<string, unknown> = { name: error.name, message: error.message, stack: error.stack };
-  if (error.cause !== undefined) out['cause'] = errorDetails(error.cause);
-  return out;
-}
-
 interface SurfaceHttp {
   status: number;
   headers?: Record<string, string>;

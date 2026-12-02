@@ -1,10 +1,7 @@
 import type { Plugin } from 'graphql-yoga';
-import type { Caller, Logger } from 'graphql-command-runner';
-import type { TokenCheck } from 'jwt-tenant-auth';
-import { logAuthenticateFailure } from './authenticate-failure-log.ts';
-import { errorDetails, internalRefusal, refusal } from './responses.ts';
-
-export type Authenticate = TokenCheck['authenticate'];
+import { errorDetails, type Caller, type Logger } from 'graphql-command-runner';
+import { logAuthenticateFailure, type Authenticate } from 'jwt-tenant-auth';
+import { internalRefusal, refusal } from './responses.ts';
 
 // A module-private key, so nothing a request carries can name it.
 const CALLER = Symbol('graphql-surface caller');
