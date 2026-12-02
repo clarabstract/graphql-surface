@@ -78,32 +78,43 @@ export const handlers: Record<string, Handler> = {
   },
 };
 
-const SETTING_COLUMNS: Record<string, string> = { 'app.tenant_id': 'tenant_id', 'app.user_id': 'user_id', 'app.roles': 'roles' };
-
 /**
  * A postgres.js stand-in: the startup wall check finds nothing, and a
- * transaction runs its callback. pg-tenant-guard's `set_config` query and its
- * closing state check are answered with the settings it set, as Postgres would.
+ * transaction runs its callback. pg-tenant-guard's opening query (it sets the
+ * tenant, user, roles and search_path, given as parameters) and its closing
+ * state check are answered as Postgres would answer them on a clean
+ * connection: the settings it set, the login as the role, the transaction's
+ * read-only mode, one transaction ID, and no temporary objects or held cursors.
  */
 function fakeSql(): Sql {
+  let transactions = 0;
   const sql = {
     async unsafe() {
       return [];
     },
-    async begin(_mode: string, fn: (tx: unknown) => Promise<unknown>) {
-      const state: Record<string, unknown> = { tenant_id: null, user_id: null, roles: null, temp_relations: 0 };
-      const tx = (strings: TemplateStringsArray, ...values: unknown[]) => {
-        if (strings.join('').includes('set_config')) {
-          for (let i = 0; i + 1 < values.length; i += 2) {
-            const column = SETTING_COLUMNS[String(values[i])];
-            if (column) state[column] = values[i + 1];
-          }
-          return Promise.resolve([{ ...state }]);
-        }
-        return Promise.resolve(Object.assign([], { count: 0 }));
+    async begin(mode: string, fn: (tx: unknown) => Promise<unknown>) {
+      const state: Record<string, unknown> = {
+        tenant_id: null,
+        user_id: null,
+        roles: null,
+        search_path: null,
+        db_role: 'service',
+        login: 'service',
+        read_only: mode === 'read only' ? 'on' : 'off',
+        vxid: `3/${++transactions}`,
+        temp_objects: 0,
+        held_cursors: 0,
       };
-      // The closing state check reads the settings back; anything else (the startup wall check) finds nothing.
-      tx.unsafe = async (text: string) => (text.includes('temp_relations') ? [{ ...state }] : []);
+      const tx = () => Promise.resolve(Object.assign([], { count: 0 }));
+      tx.unsafe = async (text: string, params: unknown[] = []) => {
+        if (text.includes('set_config')) {
+          [, state.tenant_id, , state.user_id, , state.roles, state.search_path] = params;
+          return [{ session_tenant_id: null, session_user_id: null, session_roles: null, ...state }];
+        }
+        // The closing state check; anything else (the startup wall check) finds nothing.
+        if (text.includes("current_setting('app.tenant_id', true) as tenant_id")) return [{ ...state }];
+        return [];
+      };
       return fn(tx);
     },
   };

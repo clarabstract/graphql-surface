@@ -21,12 +21,11 @@ describe('createGraphqlSurface', () => {
 
   it('refuses options it cannot serve, naming every problem', () => {
     assert.throws(
-      () => createGraphqlSurface({ runner: {} as never, authenticate: 'no' as never, mode: 'staging' as never, maxRequestBodySize: 0 }),
+      () => createGraphqlSurface({ runner: {} as never, authenticate: 'no' as never, maxRequestBodySize: 0 }),
       (error: unknown) =>
         error instanceof TypeError &&
         /runner must be/.test(error.message) &&
         /authenticate must be/.test(error.message) &&
-        /mode must be/.test(error.message) &&
         /maxRequestBodySize/.test(error.message),
     );
     for (const maxRequestBodySize of [-1, 1.5, Number.NaN, Infinity]) {

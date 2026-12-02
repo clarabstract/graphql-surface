@@ -1,14 +1,31 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'graphql-yoga';
 import type { Logger } from 'graphql-command-runner';
+import { callerOf } from './authenticate-plugin.ts';
 import { errorDetails, internalRefusal, refusal, surfaceError } from './responses.ts';
+
+// Node's own test for a request that waits for `100 Continue` (HTTP/1.1 only).
+const EXPECTS_CONTINUE = /(?:^|\W)100-continue(?:$|\W)/i;
+
+/**
+ * Sends `100 Continue` to a request that asked for it, unless something was
+ * already sent. The host's server listens for `checkContinue`, so Node sends
+ * none by itself; a refused request never gets here.
+ */
+function continueIfAsked({ req, res }: { req?: IncomingMessage; res?: ServerResponse }): void {
+  if (!req || !res || req.httpVersion !== '1.1' || !EXPECTS_CONTINUE.test(req.headers.expect ?? '')) return;
+  // `_sent100` is set by Node's own writeContinue, including the one it sends when nothing listens for checkContinue.
+  if ((res as { _sent100?: boolean })._sent100 || res.headersSent || res.writableEnded) return;
+  res.writeContinue();
+}
 
 // Yoga's own limiter (from @whatwg-node/server) counts a streamed body with
 // `pipeThrough`. When a chunked body crosses the limit, its error cancels the
 // source, which ends the Node request's async iterator, which destroys the
 // request and with it the socket: the client gets no answer at all. This
 // limiter just stops reading, so Yoga can answer 413, and every 413 carries
-// `Connection: close` so Node doesn't read the rest of the body to reuse the
-// connection.
+// `Connection: close`, so the surface ends the connection with the bounded
+// discard (src/connection.ts) rather than read the rest of the body.
 
 export const TOO_LARGE_MESSAGE = 'The request body is too large.';
 
@@ -37,12 +54,15 @@ export function useRequestBodyLimit(limit: number, logger: Logger): Plugin {
     },
   };
 
-  function limitBody({ request, setRequest, endResponse, fetchAPI }: Parameters<NonNullable<Plugin['onRequest']>>[0]): void {
+  function limitBody({ request, setRequest, endResponse, fetchAPI, serverContext }: Parameters<NonNullable<Plugin['onRequest']>>[0]): void {
     const length = request.headers.get('content-length');
     if (length !== null && Number(length) > limit) {
       endResponse(refusal(fetchAPI, 'badInput', TOO_LARGE_MESSAGE, { status: 413 }));
       return;
     }
+    // Every check the headers allow has passed, the token check first: a
+    // caller that asked before sending its body may send it now.
+    if (callerOf(serverContext)) continueIfAsked(serverContext as { req?: IncomingMessage; res?: ServerResponse });
     const body = request.body;
     if (!body) return;
     const reader = body.getReader();

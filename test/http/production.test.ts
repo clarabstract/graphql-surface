@@ -12,9 +12,14 @@ const TWO_OPERATIONS = 'query Me { whoami { userId } } query Echo($text: String!
 const registeredDocuments = { 'whoami-v1': WHOAMI, 'add-note-v1': ADD_NOTE, 'two-v1': TWO_OPERATIONS, broken: '{ broken }' };
 const byId = (id: string, rest: Record<string, unknown> = {}) => ({ extensions: { persistedQuery: { version: 1, sha256Hash: id } }, ...rest });
 
+// Only exactly 'development' runs any document: every other mode, a typo
+// or none at all runs registered documents only.
 for (const [label, mode] of [
   ['production mode', 'production'],
   ['the default mode (none given)', undefined],
+  ['test mode', 'test'],
+  ['an unknown mode', 'staging'],
+  ['a mode in another case', 'Development'],
 ] as const) {
   describe(`${label} over HTTP`, () => {
     let http_: Listening;

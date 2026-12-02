@@ -36,7 +36,7 @@ describe('development mode over HTTP', () => {
       assert.equal(status, 400);
       assert.equal(headers.get('connection'), 'close');
       assert.equal(headers.get('www-authenticate'), null);
-      assert.deepEqual(body, { errors: [{ message: 'Name the tenant with X-Tenant-Id.', extensions: { code: 'BAD_USER_INPUT' } }] });
+      assert.deepEqual(body, { errors: [{ message: 'Name the tenant with Tenant-Id.', extensions: { code: 'BAD_USER_INPUT' } }] });
     });
 
     it('answers a notAllowed refusal with 403 and PERMISSION_DENIED, and its message', async () => {
@@ -122,11 +122,11 @@ describe('development mode over HTTP', () => {
     it('hands authenticate the request’s own headers, once per request', async () => {
       const before = auth.calls();
       const tenant = newWire();
-      await post(http_.url, 'member-1', { query: WHOAMI }, { 'x-tenant-id': tenant, cookie: 'a=b' });
+      await post(http_.url, 'member-1', { query: WHOAMI }, { 'Tenant-Id': tenant, cookie: 'a=b' });
       assert.equal(auth.calls(), before + 1);
       const headers = auth.seen.at(-1)!;
       assert.equal(headers.get('authorization'), 'Bearer member-1');
-      assert.equal(headers.get('x-tenant-id'), tenant);
+      assert.equal(headers.get('tenant-id'), tenant);
       assert.equal(headers.get('cookie'), 'a=b');
       assert.equal(headers.get('content-type'), 'application/json');
     });
@@ -400,18 +400,6 @@ describe('development mode over HTTP', () => {
         statuses.push(result.status);
       }
       assert.deepEqual(statuses, Array(30).fill(413));
-    });
-
-    it('measures how often a token-less client that sends its body at once loses the 401 (that path reads nothing, by design)', async (t) => {
-      for (const size of [2000, MiB + 1]) {
-        const counts: Record<string, number> = {};
-        for (let i = 0; i < 100; i++) {
-          const result = await rawRequest(http_.port, requestHead({ 'Content-Length': String(size) }), { body: Buffer.alloc(size, 'a'), waitMs: 3000 });
-          counts[String(result.status)] = (counts[String(result.status)] ?? 0) + 1;
-          assert.ok(result.status === 401 || result.status === null, `got ${result.status}`);
-        }
-        t.diagnostic(`token-less, ${size}-byte body sent at once, 100 tries: ${JSON.stringify(counts)} (null = answer lost)`);
-      }
     });
   });
 });

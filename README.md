@@ -11,8 +11,8 @@
 
 The GraphQL endpoint of a service, on
 [GraphQL Yoga 6](https://the-guild.dev/graphql/yoga-server). It checks the
-token before any of the body is read, runs only registered documents in
-production, limits the request body, and hands every document to
+token before any of the body is read, runs only registered documents unless
+the service runs in development mode, limits the request body, and hands every document to
 [graphql-command-runner](../graphql-command-runner)'s `execute`. It verifies
 no tokens itself: the token check comes from
 [jwt-tenant-auth](../jwt-tenant-auth).
@@ -25,7 +25,7 @@ import { createGraphqlSurface } from 'graphql-surface';
 const graphql = createGraphqlSurface({
   runner,                                  // from createCommandRunner
   authenticate: tokenCheck.authenticate,   // from createTokenCheck
-  mode: 'production',                      // the default; or 'development'
+  mode: settings.mode,                     // the service's one mode: exactly 'development' runs any document
   registeredDocuments: { 'whoami-v1': '{ whoami { userId } }' }, // ID -> document text
   maxRequestBodySize: 1024 * 1024,         // the default
   logger,                                  // { error, warn }; console by default
@@ -33,7 +33,14 @@ const graphql = createGraphqlSurface({
 
 // In the host's router:
 if (path === graphql.path) return graphql.handle(req, res);
+// And on the server, so that Node doesn't answer `Expect: 100-continue` itself:
+server.on('checkContinue', route);   // route ends up in graphql.handle for /graphql
 ```
+
+`mode` is the same value the host gives the token check. Exactly
+`'development'` runs any document; anything else, `'test'` and a missing or
+misspelt value included, runs registered documents only. Nothing reads
+`NODE_ENV`.
 
 `createGraphqlSurface` throws a `TypeError` naming every problem when the
 options can't be served, including a registered document that doesn't parse,
@@ -46,6 +53,10 @@ isn't valid against the runner's schema, or uses introspection.
 | `createGraphqlSurface(options)` | Returns `{ path: '/graphql', handle(req, res) }` |
 | `GRAPHQL_PATH` | `'/graphql'` |
 | `DEFAULT_MAX_REQUEST_BODY_SIZE` | `1048576` |
+| `closeConnectionAfterAnswer(req)` | Marks the connection as closing after the answer now being written, and starts the bounded discard (below). For a host's own refusals |
+| `takeRequestInTurn(req, res, handle)` | Runs `handle` only once the request's turn on its connection comes, and never once the connection is closing |
+| `connectionIsClosing(socket)` | Whether `closeConnectionAfterAnswer` was called for the connection |
+| `DISCARD_MAX_BYTES`, `DISCARD_MAX_MS` | `1048576` and `1000`: the bounded discard's limits |
 | `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate`, `Mode`, `Runner` | Types |
 
 ## The request
@@ -53,7 +64,7 @@ isn't valid against the runner's schema, or uses introspection.
 Only one form is served: `POST /graphql` with `Content-Type: application/json`,
 answered as `application/json` or `application/graphql-response+json`.
 
-In **production** a request names a registered document by its ID, in the
+Outside **development** a request names a registered document by its ID, in the
 persisted-operations plugin's format, and sends no `query`:
 
 ```json
@@ -80,28 +91,41 @@ so does a registered ID. In both modes a request with both is refused.
 | A body that isn't `application/json` (multipart included) | 415 | `BAD_USER_INPUT` |
 | An `Accept` with no JSON type | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
-| Production: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
+| Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
 | An unknown ID | 404 | `NOT_FOUND` |
 | Not JSON, a batch, a syntax error, an invalid document, a wrong or missing operation name | 400 | `BAD_USER_INPUT` |
 | A document that ran | 200 | whatever `runner.execute` returned |
 
 The first eight rows (and 413 for a stated length) are answered before any
 of the body is read; a chunked body over the limit is refused as soon as it
-crosses it. All of them carry `Connection: close`, so Node closes the socket
-instead of reading the rest. The message of an `authenticate` refusal is its
-`message`.
+crosses it. All of them carry `Connection: close`. The message of an
+`authenticate` refusal is its `message`. The `Host` header plays no part: a
+malformed one (`a b`, `[`) is served like any other request, never answered
+with a 500 or a stack trace.
 
-**Getting the answer to a client that is still sending.** Closing a socket
-with unread bytes resets the connection, and the client often loses the
-answer. For a request with a valid token, a closing answer (413 and the like)
-instead sends its FIN, keeps discarding the body without parsing it up to
-64 KiB, then stops reading, and drops the connection after at most 1 s
-(`src/linger.ts`). In the tests, every one of 60 clients sending an
-over-limit body at once got its 413; without this, 13 of 30 lost it. A client
-**without** a valid token gets no byte of its body read, so a 401 is still
-lost now and then by a client that sends its body without waiting: 20 to 36
-of 100 on loopback in the tests. A client that waits for the answer before
-sending the body always gets it.
+**The connection after a refusal.** Closing a socket with unread bytes resets
+the connection, and the client often loses the answer. So after any closing
+answer the surface sends its FIN and then discards whatever the client keeps
+sending, without parsing it, for at most `DISCARD_MAX_MS` (1 s) and
+`DISCARD_MAX_BYTES` (1 MiB), then closes (`src/connection.ts`). Reading is
+paused a few socket reads short of the byte limit, so the most read in the
+tests was within 1 MiB. In the tests, 30 of 30 clients sending a body of
+2000 bytes, 1 MiB + 1 or 8 MiB at once got their 401, and 30 of 30 got their
+413, on a connection's first request and on a later one. A client that waits
+for the answer before sending its body reads nothing more.
+
+**Pipelining.** A request sent on the same connection behind another, in the
+same packet or later, is handed to the surface only once the answer before it
+is written, and never once that answer closed the connection. So a write
+pipelined behind a refusal never runs, and requests that aren't refused are
+answered in order.
+
+**`Expect: 100-continue`.** The surface sends `100 Continue` itself, and only
+to a request that passed the token check and the header checks (method,
+content type, stated length); a refused request gets its answer and no 100,
+and none of its body is read. This needs the server's `checkContinue` event
+routed to `handle`; with no listener, Node sends 100 before anything is
+checked.
 
 **Error codes.** Every error the surface sends carries one of the outcome
 table's GraphQL codes and nothing else: no other extension, no HTTP status or
@@ -131,7 +155,7 @@ and logged. A logger that throws is ignored rather than failing the request.
 - **Registered documents** use
   [`@graphql-yoga/plugin-persisted-operations`](https://the-guild.dev/graphql/yoga-server/docs/features/persisted-operations)
   4.1.1, looked up in a `Map` (so `constructor` and the like are unknown
-  IDs), with its errors given the table's codes. Production also adds
+  IDs), with its errors given the table's codes. Outside development it also adds
   graphql-js's `NoSchemaIntrospectionCustomRule` to validation.
 - **Body limit:** 1 MiB by default. A stated length over it gets 413 before
   any body is read; a chunked body gets 413 once it crosses it; exactly the
@@ -143,12 +167,15 @@ and logged. A logger that throws is ignored rather than failing the request.
   request ID header and its own body limit. Error masking is on in both modes,
   with `isDev: false` given explicitly (left out, Yoga reads `NODE_ENV`).
 - `handle` answers 404 with `Connection: close` for any path but `/graphql`,
-  without calling Yoga.
+  without calling Yoga. The host's router never sends it one.
+- **The Host header** is replaced with `localhost` before Yoga sees the
+  request, since Yoga builds a URL from it and throws on a malformed one.
 
 Not here, by design: the HTTP server itself and Node's `requestTimeout`,
 which is what bounds a client with a valid token that sends its body slowly
-(the host owns both), and any `Expect: 100-continue` handling (Node answers
-`100 Continue` itself unless the server listens for `checkContinue`).
+(the host owns both). The connection handling uses two Node internals,
+`res._sent100` and the socket's `destroySoon`; a Node upgrade that changes
+them shows up in `test/http/connection.test.ts`.
 
 ## Tests
 
@@ -160,6 +187,8 @@ npm run test:unit
 
 The tests serve a small schema through the real `createCommandRunner`, over a
 stand-in for postgres.js (`test/fixtures/service.ts`), so no database runs.
+The stand-in answers pg-tenant-guard's opening and closing queries as a clean
+connection would, so it has to follow changes to them.
 One file uses jwt-tenant-auth's real token check against its local issuer.
 
 The siblings are installed as copies, not symlinks (`install-links=true` in

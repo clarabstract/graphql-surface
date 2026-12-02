@@ -1,8 +1,6 @@
 import type { Plugin } from 'graphql-yoga';
 import type { Caller, Logger } from 'graphql-command-runner';
 import type { TokenCheck } from 'jwt-tenant-auth';
-import type { IncomingMessage } from 'node:http';
-import { lingerOnClose } from './linger.ts';
 import { errorDetails, internalRefusal, refusal } from './responses.ts';
 
 export type Authenticate = TokenCheck['authenticate'];
@@ -24,8 +22,9 @@ const REFUSED_OUTCOMES = new Set(['unauthenticated', 'badInput', 'notAllowed']);
  * Yoga's own config plugin does), so none of Yoga's built-in request hooks,
  * such as the health check, answers a request before the token is checked.
  *
- * A refusal answers at once with `Connection: close`; a caller goes on the
- * request's own server context, which Yoga uses as the GraphQL context.
+ * A refusal answers at once with `Connection: close` (the surface then ends
+ * the connection with the bounded discard); a caller goes on the request's
+ * own server context, which Yoga uses as the GraphQL context.
  */
 export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger): Plugin {
   type OnRequest = NonNullable<Plugin['onRequest']>;
@@ -40,8 +39,6 @@ export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger)
     }
     if (result?.ok === true && result.caller !== null && typeof result.caller === 'object') {
       (serverContext as { [CALLER]?: Caller })[CALLER] = result.caller;
-      // A token holder's later refusals (413 and the like) should reach it even mid-body.
-      lingerOnClose((serverContext as { req?: IncomingMessage }).req);
       return;
     }
     if (result?.ok === false && REFUSED_OUTCOMES.has(result.outcome) && typeof result.message === 'string') {

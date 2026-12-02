@@ -5,22 +5,38 @@ import type { AuthenticateResult, RequestHeaders } from 'jwt-tenant-auth';
 import { createGraphqlSurface, type GraphqlSurfaceOptions } from '../../src/index.ts';
 import { newWire } from '../fixtures/service.ts';
 
+export interface Connection {
+  socket: net.Socket;
+  openedAt: number;
+  /** performance.now() when the server's side closed, if it has. */
+  closedAt?: number;
+}
+
 export interface Listening {
   port: number;
   url: string;
   sockets: net.Socket[];
+  /** Every connection the server accepted, with when it opened and closed. */
+  connections: Connection[];
   close(): Promise<void>;
 }
 
 export async function listen(server: http.Server): Promise<Listening> {
   const sockets: net.Socket[] = [];
-  server.on('connection', (socket) => sockets.push(socket));
+  const connections: Connection[] = [];
+  server.on('connection', (socket) => {
+    sockets.push(socket);
+    const connection: Connection = { socket, openedAt: performance.now() };
+    connections.push(connection);
+    socket.once('close', () => (connection.closedAt = performance.now()));
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
     port,
     url: `http://127.0.0.1:${port}`,
     sockets,
+    connections,
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -28,11 +44,89 @@ export async function listen(server: http.Server): Promise<Listening> {
   };
 }
 
-/** A Node server that sends every request to the surface, as the host's router would send /graphql. */
+/**
+ * A Node server that sends every request to the surface, as the host's router
+ * would send /graphql. Like the host, it listens for `checkContinue`, so Node
+ * doesn't answer `100 Continue` by itself and the surface decides.
+ */
 export async function serveSurface(options: GraphqlSurfaceOptions): Promise<Listening> {
   const surface = createGraphqlSurface(options);
-  const server = http.createServer({ requestTimeout: 30_000 }, (req, res) => void surface.handle(req, res));
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse) => void surface.handle(req, res);
+  const server = http.createServer({ requestTimeout: 30_000 }, handle);
+  server.on('checkContinue', handle);
   return listen(server);
+}
+
+export interface Exchange {
+  /** Everything the server sent, as latin1 text. */
+  raw: string;
+  /** The status line of each response, in order, interim ones included. */
+  statuses: number[];
+  /** Milliseconds from connecting until the server sent its FIN, or null. */
+  endedMs: number | null;
+  /** Milliseconds from connecting until the connection closed, or null if it was still open at the end. */
+  closedMs: number | null;
+  /** True if the connection was reset rather than closed. */
+  reset: boolean;
+}
+
+/**
+ * A raw client. By default it keeps its side open after the server's FIN
+ * (`allowHalfOpen`), as a client still sending its body would; with
+ * `halfOpen: false` it closes its side as soon as the server does, as most
+ * clients do. Writes each part in turn (a number is a pause in milliseconds);
+ * with `stream`, keeps writing `stream.chunk` every `stream.everyMs` until the
+ * connection closes or `waitMs` passes. Resolves when the server closes the
+ * connection or `waitMs` passes.
+ */
+export function exchange(
+  port: number,
+  parts: (string | Buffer | number)[],
+  options: { waitMs?: number; halfOpen?: boolean; stream?: { chunk: Buffer; everyMs: number } } = {},
+): Promise<Exchange> {
+  const { waitMs = 3000, halfOpen = true, stream } = options;
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    const start = performance.now();
+    let raw = '';
+    let endedMs: number | null = null;
+    let closedMs: number | null = null;
+    let reset = false;
+    let interval: NodeJS.Timeout | undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+      socket.destroy();
+      const statuses = [...raw.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1]));
+      resolve({ raw, statuses, endedMs, closedMs, reset });
+    };
+    const timer = setTimeout(finish, waitMs);
+    socket.on('data', (chunk) => (raw += chunk.toString('latin1')));
+    socket.on('end', () => {
+      endedMs ??= performance.now() - start;
+      if (!halfOpen) socket.end();
+    });
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNRESET') reset = true;
+    });
+    socket.on('close', () => {
+      closedMs = performance.now() - start;
+      finish();
+    });
+    socket.on('connect', async () => {
+      for (const part of parts) {
+        if (socket.destroyed) return;
+        if (typeof part === 'number') await new Promise((r) => setTimeout(r, part));
+        else socket.write(part, () => {});
+      }
+      if (stream) {
+        interval = setInterval(() => {
+          if (socket.destroyed || !socket.writable) return clearInterval(interval);
+          socket.write(stream.chunk, () => {});
+        }, stream.everyMs);
+      }
+    });
+  });
 }
 
 /** POSTs a JSON body to /graphql and returns the status, headers and parsed body. */
@@ -146,7 +240,7 @@ export function testAuthenticate(serviceName: string, members = 20) {
     seen.push(headers);
     const token = /^Bearer (\S+)$/.exec(headers.get('authorization') ?? '')?.[1];
     if (token === 'throws') throw new Error('issuer keys unavailable: https://issuer.example/jwks.json');
-    if (token === 'two-tenants') return { ok: false, outcome: 'badInput', message: 'Name the tenant with X-Tenant-Id.' };
+    if (token === 'two-tenants') return { ok: false, outcome: 'badInput', message: 'Name the tenant with Tenant-Id.' };
     if (token === 'other-tenant') return { ok: false, outcome: 'notAllowed', message: 'The token does not list that tenant.' };
     if (token === 'garbage-result') return { ok: 'yes' } as unknown as AuthenticateResult;
     const caller = token ? callers.get(token) : undefined;

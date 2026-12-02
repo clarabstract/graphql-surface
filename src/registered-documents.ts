@@ -3,7 +3,17 @@ import type { Plugin } from 'graphql-yoga';
 import { usePersistedOperations } from '@graphql-yoga/plugin-persisted-operations';
 import { outcomeCode } from 'graphql-command-runner';
 
-export type Mode = 'production' | 'development';
+/** The modes a service runs in. Only `development` runs documents that aren't registered. */
+export type Mode = 'development' | 'test' | 'production';
+
+/**
+ * True only for exactly `'development'`. Anything else, `'test'` and
+ * unknown values or none included, runs registered documents only, so a typo
+ * or a missing setting fails closed.
+ */
+export function runsAnyDocument(mode: unknown): boolean {
+  return mode === 'development';
+}
 
 const NOT_FOUND = { code: outcomeCode('notFound', 'graphql') };
 const BAD_INPUT = { code: outcomeCode('badInput', 'graphql') };
@@ -36,11 +46,11 @@ export function registeredDocumentProblems(schema: GraphQLSchema, documents: Rea
  * `extensions.persistedQuery` = `{ version: 1, sha256Hash: "<id>" }` (the
  * persisted-operations plugin's format; the ID is the registered key, whatever
  * its form). A request carrying both an ID and a `query` is refused in both
- * modes. In production nothing else runs and introspection is refused; in
- * development a `query` runs too.
+ * modes. Unless `anyDocument` (development), nothing else runs and
+ * introspection is refused; in development a `query` runs too.
  */
-export function useRegisteredDocuments(mode: Mode, documents: ReadonlyMap<string, string>): Plugin[] {
-  const production = mode === 'production';
+export function useRegisteredDocuments(anyDocument: boolean, documents: ReadonlyMap<string, string>): Plugin[] {
+  const production = !anyDocument;
   const refuseBoth: Plugin = {
     onParams({ params }) {
       if (params.query != null && params.extensions?.['persistedQuery'] != null) {
