@@ -59,8 +59,12 @@ document's ID. A runner without a `documentProblems` function is refused.
 | `DEFAULT_MAX_REQUEST_BODY_SIZE` | `1048576` |
 | `closeConnectionAfterAnswer(req)` | Marks the connection as closing after the answer now being written, and starts the bounded discard (below). For a host's own refusals |
 | `takeRequestInTurn(req, res, handle)` | Runs `handle` only once the request's turn on its connection comes, and never once the connection is closing |
-| `connectionIsClosing(socket)` | Whether `closeConnectionAfterAnswer` was called for the connection |
+| `connectionIsClosing(socket)` | Whether `closeConnectionAfterAnswer` was called for the connection. A host's `clientError` listener uses it to drop such a connection without logging |
 | `DISCARD_MAX_BYTES`, `DISCARD_MAX_MS` | `1048576` and `1000`: the bounded discard's limits |
+| `MAX_WAITING_REQUESTS` | `8`: the most requests that may wait on a connection behind one not yet answered |
+| `assertConnectionInternals()` | Throws if this Node lacks what the connection handling relies on (below). `createGraphqlSurface` calls it; a host that uses the connection functions without the surface should too |
+| `logAuthenticateFailure(logger, error, authorization, context?)` | Logs a token check that threw, the way the surface does (below). For a host's own token checks |
+| `ISSUER_KEYS_LOG_INTERVAL_MS` | `30000` |
 | `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate`, `Mode`, `Runner` | Types |
 
 ## The request
@@ -116,19 +120,48 @@ with a 500 or a stack trace.
 **The connection after a refusal.** Closing a socket with unread bytes resets
 the connection, and the client often loses the answer. So after any closing
 answer the surface sends its FIN and then discards whatever the client keeps
-sending, without parsing it, for at most `DISCARD_MAX_MS` (1 s) and
-`DISCARD_MAX_BYTES` (1 MiB), then closes (`src/connection.ts`). Reading is
-paused a few socket reads short of the byte limit, so the most read in the
-tests was within 1 MiB. In the tests, 30 of 30 clients sending a body of
-2000 bytes, 1 MiB + 1 or 8 MiB at once got their 401, and 30 of 30 got their
-413, on a connection's first request and on a later one. A client that waits
-for the answer before sending its body reads nothing more.
+sending for at most `DISCARD_MAX_MS` (1 s) and `DISCARD_MAX_BYTES` (1 MiB),
+then closes (`src/connection.ts`). From the moment the refusal is decided,
+Node's HTTP parser is taken off the socket (its `data` listener is removed,
+as Node itself does for an upgrade): what arrives is counted and thrown away
+as raw bytes, one callback per socket read of up to 64 KiB, never framed as
+requests or chunks. So pipelined requests or a body in 1-byte chunks cost
+after a refusal what the same bytes cost as one blob. The second is checked
+on every read as well as by a timer. Reading is paused a few socket reads
+short of the byte limit, so the most read in the tests was within 1 MiB. In
+the tests, 30 of 30 clients sending a body of 2000 bytes, 1 MiB + 1 or 8 MiB
+at once got their 401, and 30 of 30 got their 413, on a connection's first
+request and on a later one. A client that waits for the answer before
+sending its body reads nothing more.
 
 **Pipelining.** A request sent on the same connection behind another, in the
 same packet or later, is handed to the surface only once the answer before it
 is written, and never once that answer closed the connection. So a write
 pipelined behind a refusal never runs, and requests that aren't refused are
-answered in order.
+answered in order. At most `MAX_WAITING_REQUESTS` (8) may wait behind one
+not yet answered, such as one whose token check is still running; one more
+drops the connection at once, unanswered. Waiting requests are kept in one
+list per connection with one `close` listener, so a connection's close costs
+the same however many requests came on it.
+
+What one connection can still make Node parse: the socket read under way
+when a refusal is decided, or when the ninth request starts waiting, is
+parsed to its end by Node's parser in C++ before JavaScript gets it back (up
+to 64 KiB: about 2,300 minimal pipelined requests, each a request and
+response object that the surface drops at once). Nothing after that read.
+Before the token check answers, a body is read only until the request's
+stream buffer (16 KiB) is full, then Node stops reading the socket.
+
+**Token check failures in the log.** `authenticate` rejecting is a 500, and
+is logged at error with its cause. One case is different: a token naming a
+trusted issuer and a key the issuer hasn't published, inside the token
+check's 30-second refetch limit, or while the issuer can't be reached
+(jwt-tenant-auth's `IssuerKeysUnavailableError`, told by its `name`). Anyone
+can forge such a token, so it is logged at warn, with the issuer the token
+names and the error's message, no stack or cause, and at most once per
+issuer every 30 seconds; the next line counts the ones left out
+(`suppressed`). The answer is still the masked 500. No part of the token is
+logged.
 
 **`Expect: 100-continue`.** The surface sends `100 Continue` itself, and only
 to a request that passed the token check and the header checks (method,
@@ -183,9 +216,16 @@ and logged. A logger that throws is ignored rather than failing the request.
 
 Not here, by design: the HTTP server itself and Node's `requestTimeout`,
 which is what bounds a client with a valid token that sends its body slowly
-(the host owns both). The connection handling uses two Node internals,
-`res._sent100` and the socket's `destroySoon`; a Node upgrade that changes
-them shows up in `test/http/connection.test.ts`.
+(the host owns both). The connection handling relies on three things Node
+doesn't document: that it calls the socket's `destroySoon` once an answer
+with `Connection: close` is written (the discard replaces it), that
+`res._sent100` says whether it sent `100 Continue` itself, and that it feeds
+its HTTP parser through the socket's `data` listener once anything else
+listens for `data`. `createGraphqlSurface` throws at once if `destroySoon`
+isn't a function or `_sent100` isn't a boolean
+(`assertConnectionInternals`), and `test/http/node-internals.test.ts` pins
+all three on a plain Node server, so a Node release that changes one fails
+there rather than silently turning the discard off. Checked on Node 26.13.
 
 ## Tests
 
@@ -197,8 +237,12 @@ npm run test:unit
 
 The tests serve a small schema through the real `createCommandRunner`, over a
 stand-in for postgres.js (`test/fixtures/service.ts`), so no database runs.
-The stand-in answers pg-tenant-guard's opening and closing queries as a clean
-connection would, so it has to follow changes to them.
+The stand-in answers pg-tenant-guard's server version query, and its opening
+and closing queries, as a clean PostgreSQL 18 connection would, so it has to
+follow changes to them. `test/http/flood.test.ts` measures what one
+connection without a token costs (requests framed, event-loop delay, how long
+the connection lives); its bounds are generous, since the defect it guards
+against cost seconds.
 One file uses jwt-tenant-auth's real token check against its local issuer.
 
 The siblings are installed as copies, not symlinks (`install-links=true` in

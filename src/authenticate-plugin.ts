@@ -1,6 +1,7 @@
 import type { Plugin } from 'graphql-yoga';
 import type { Caller, Logger } from 'graphql-command-runner';
 import type { TokenCheck } from 'jwt-tenant-auth';
+import { logAuthenticateFailure } from './authenticate-failure-log.ts';
 import { errorDetails, internalRefusal, refusal } from './responses.ts';
 
 export type Authenticate = TokenCheck['authenticate'];
@@ -33,7 +34,7 @@ export function useAuthenticateFirst(authenticate: Authenticate, logger: Logger)
     try {
       result = await authenticate(request.headers);
     } catch (error) {
-      logger.error('authenticate failed', { error: errorDetails(error) });
+      logAuthenticateFailure(logger, error, request.headers.get('authorization'));
       endResponse(internalRefusal(fetchAPI));
       return;
     }

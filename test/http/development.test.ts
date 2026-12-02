@@ -54,6 +54,19 @@ describe('development mode over HTTP', () => {
       assert.ok(logger.entries.some((e) => e.message === 'authenticate failed' && JSON.stringify(e.details).includes('issuer keys unavailable')));
     });
 
+    it('answers 500 to every token whose issuer keys are unavailable, logging it once at warn without a stack', async () => {
+      const before = logger.entries.length;
+      for (let i = 0; i < 5; i++) {
+        const { status, body } = await post(http_.url, 'keys-unavailable', { query: WHOAMI });
+        assert.equal(status, 500);
+        assert.deepEqual(body, { errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+      }
+      const lines = logger.entries.slice(before);
+      assert.equal(lines.length, 1, JSON.stringify(lines));
+      assert.equal(lines[0]!.level, 'warn');
+      assert.doesNotMatch(JSON.stringify(lines[0]!.details), /stack|\bat \S+ \(/);
+    });
+
     it('answers 500, masked, when authenticate returns something that is neither a caller nor a refusal', async () => {
       const { status, body } = await post(http_.url, 'garbage-result', { query: WHOAMI });
       assert.equal(status, 500);

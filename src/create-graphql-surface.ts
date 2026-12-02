@@ -4,7 +4,7 @@ import { createYoga } from 'graphql-yoga';
 import { MASKED_MESSAGE, outcomeCode, type Logger } from 'graphql-command-runner';
 import { useAuthenticateFirst, type Authenticate } from './authenticate-plugin.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
-import { closeConnectionAfterAnswer, takeRequestInTurn } from './connection.ts';
+import { assertConnectionInternals, closeConnectionAfterAnswer, takeRequestInTurn } from './connection.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
 import { useTableErrorCodes } from './error-codes-plugin.ts';
 import { registeredDocumentProblems, runsAnyDocument, useRegisteredDocuments } from './registered-documents.ts';
@@ -85,6 +85,8 @@ function readDocuments(given: unknown, problems: string[]): Map<string, string> 
  * introspection.
  */
 export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSurface {
+  // Fails loudly on a Node that lacks what the connection handling relies on.
+  assertConnectionInternals();
   const problems: string[] = [];
   const runner = options?.runner;
   if (!runner || !isSchema(runner.schema) || typeof runner.execute !== 'function' || typeof runner.documentProblems !== 'function') {

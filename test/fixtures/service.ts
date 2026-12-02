@@ -84,7 +84,8 @@ export const handlers: Record<string, Handler> = {
  * tenant, user, roles and search_path, given as parameters) and its closing
  * state check are answered as Postgres would answer them on a clean
  * connection: the settings it set, the login as the role, the transaction's
- * read-only mode, one transaction ID, and no temporary objects or held cursors.
+ * read-only mode, one transaction start time, no temporary schema and no held
+ * cursors.
  */
 function fakeSql(): Sql {
   let transactions = 0;
@@ -101,11 +102,15 @@ function fakeSql(): Sql {
         db_role: 'service',
         login: 'service',
         read_only: mode === 'read only' ? 'on' : 'off',
-        vxid: `3/${++transactions}`,
+        // The transaction's start time, which marks it as the same transaction.
+        xact_start: `${1_700_000_000 + ++transactions}.000001`,
+        temp_schema: false,
         temp_objects: 0,
         held_cursors: 0,
       };
-      const tx = () => Promise.resolve(Object.assign([], { count: 0 }));
+      // The wall check first asks for the server's version (it needs 15 or later): this is 18.
+      const tx = (strings?: TemplateStringsArray) =>
+        Promise.resolve(Object.assign(strings?.join('').includes('server_version_num') ? [{ num: 180000, version: '18.0' }] : [], { count: 0 }));
       tx.unsafe = async (text: string, params: unknown[] = []) => {
         if (text.includes('set_config')) {
           [, state.tenant_id, , state.user_id, , state.roles, state.search_path] = params;

@@ -10,6 +10,8 @@ export interface Connection {
   openedAt: number;
   /** performance.now() when the server's side closed, if it has. */
   closedAt?: number;
+  /** How many requests Node's parser framed on this connection and handed to the server. */
+  requests: number;
 }
 
 export interface Listening {
@@ -24,12 +26,23 @@ export interface Listening {
 export async function listen(server: http.Server): Promise<Listening> {
   const sockets: net.Socket[] = [];
   const connections: Connection[] = [];
+  const bySocket = new WeakMap<net.Socket, Connection>();
   server.on('connection', (socket) => {
     sockets.push(socket);
-    const connection: Connection = { socket, openedAt: performance.now() };
+    const connection: Connection = { socket, openedAt: performance.now(), requests: 0 };
     connections.push(connection);
+    bySocket.set(socket, connection);
     socket.once('close', () => (connection.closedAt = performance.now()));
   });
+  const count = (req: http.IncomingMessage) => {
+    const connection = bySocket.get(req.socket as net.Socket);
+    if (connection) connection.requests++;
+  };
+  // Every request Node hands the server comes through one of these. (A
+  // checkContinue listener of its own would stop Node answering 100 itself,
+  // so only a server that already listens gets one.)
+  server.prependListener('request', count);
+  if (server.listenerCount('checkContinue') > 0) server.prependListener('checkContinue', count);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
@@ -240,6 +253,12 @@ export function testAuthenticate(serviceName: string, members = 20) {
     seen.push(headers);
     const token = /^Bearer (\S+)$/.exec(headers.get('authorization') ?? '')?.[1];
     if (token === 'throws') throw new Error('issuer keys unavailable: https://issuer.example/jwks.json');
+    if (token === 'keys-unavailable') {
+      // Shaped like jwt-tenant-auth's IssuerKeysUnavailableError, which the surface tells by its name.
+      const error = new Error('The key a token names is not among the keys fetched from https://issuer.example/jwks.json less than 30 s ago', { cause: new Error('no applicable key') });
+      error.name = 'IssuerKeysUnavailableError';
+      throw error;
+    }
     if (token === 'two-tenants') return { ok: false, outcome: 'badInput', message: 'Name the tenant with Tenant-Id.' };
     if (token === 'other-tenant') return { ok: false, outcome: 'notAllowed', message: 'The token does not list that tenant.' };
     if (token === 'garbage-result') return { ok: 'yes' } as unknown as AuthenticateResult;
