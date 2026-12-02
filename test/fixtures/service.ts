@@ -79,7 +79,8 @@ export const handlers: Record<string, Handler> = {
 };
 
 /**
- * A postgres.js stand-in: the startup wall check finds nothing, and a
+ * A postgres.js stand-in: the startup wall check finds nothing, the key table
+ * check finds the table, and a
  * transaction runs its callback. pg-tenant-guard's opening query (it sets the
  * tenant, user and roles, given as parameters) and its closing state check are
  * answered as Postgres would answer them on a clean connection: the settings
@@ -87,7 +88,9 @@ export const handlers: Record<string, Handler> = {
  */
 function fakeSql(): Sql {
   let transactions = 0;
-  const sql = {
+  // A query on the pool itself is the runner's startup check of its idempotency key table: there is one.
+  const pool = () => Promise.resolve([{ ready: true }]);
+  const sql = Object.assign(pool, {
     async unsafe() {
       return [];
     },
@@ -115,7 +118,7 @@ function fakeSql(): Sql {
       };
       return fn(tx);
     },
-  };
+  });
   return sql as unknown as Sql;
 }
 
