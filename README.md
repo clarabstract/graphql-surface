@@ -119,8 +119,10 @@ the last on its connection: once it is flushed to the operating system the
 surface destroys the socket (`src/connection.ts`), and nothing more is read.
 A client that sends more than a few tens of KiB of body at once with a missing
 or expired token, or a body over the limit, will usually see a connection reset
-and not the 401 or 413. A client that sends `Expect: 100-continue`, or a small
-body, gets the answer.
+and not the 401 or 413. A client that sends `Expect: 100-continue` and states
+its Content-Length (or is refused for its token), or a small body, gets the
+answer. A chunked body that passes the limit mid-stream still has its
+connection closed, and the client may see a reset.
 
 **Pipelining.** A request sent on the same connection behind another is
 handed to the surface only once the answer before it is written, and never
