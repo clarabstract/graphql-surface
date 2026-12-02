@@ -136,7 +136,8 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
  * Writes Yoga's answer to Node's response. Done here rather than by Yoga's
  * own request listener, which answers anything thrown outside a hook with
  * the error's stack as the body. An answer with `Connection: close` ends the
- * connection once it is written.
+ * connection once it is written; over HTTP/2 it ends its stream instead, and
+ * the header is not sent.
  */
 async function send(req: IncomingMessage, res: ServerResponse, response: Response, logger: Logger): Promise<void> {
   if (response.headers.get('connection')?.toLowerCase() === 'close') closeConnectionAfterAnswer(req, res);
@@ -157,6 +158,8 @@ async function send(req: IncomingMessage, res: ServerResponse, response: Respons
     headers['connection'] = 'close';
   }
   if (res.headersSent || res.writableEnded || res.destroyed) return;
+  // HTTP/2 forbids the header: there it only marks, for this function, an answer that ends its stream.
+  if (req.httpVersionMajor === 2) delete headers['connection'];
   headers['content-length'] = String(body.byteLength);
   res.writeHead(status, headers);
   res.end(req.method === 'HEAD' ? undefined : body);

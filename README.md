@@ -129,6 +129,26 @@ its Content-Length (or is refused for its token), or a small body, gets the
 answer. A chunked body that passes the limit mid-stream still has its
 connection closed, and the client may see a reset.
 
+**Over HTTP/2.** `service-surfaces-host` can serve this surface from two
+ports in one process, HTTP/1.1 on one and HTTP/2 (cleartext, by prior
+knowledge) on the other, with the same surface behind both; it takes Node's
+HTTP/2 compatibility request and response unchanged. The answers are the
+same, with one difference: where an HTTP/1.1 refusal carries `Connection:
+close` and ends the connection, an HTTP/2 refusal ends only its own stream
+(a reset after the answer), keeps the session for its other calls, and
+carries no `Connection` header, which HTTP/2 forbids. An HTTP/2 session
+carries many callers' calls at once, so closing it for one refusal would cut
+off the others; [node-http-refusal's README](../node-http-refusal/README.md)
+has the reasoning. None of a body is read before the token check on either;
+after an HTTP/2 refusal, Yoga's server library may still read and drop what
+had already arrived (at most a flow-control window, 64 KiB) before the reset
+lands. Pipelining doesn't exist on HTTP/2: every stream runs at once. The
+timeouts and limits there (a call still open after `requestTimeoutSeconds`
+is ended, an idle session is closed, 100 streams a session) are the host's.
+
+*Not verified:* a platform's HTTP/2-only mode (Cloud Run's end-to-end
+HTTP/2; nothing was deployed), and clients other than Node's `http2`.
+
 **Pipelining.** A request sent on the same connection behind another is
 handed to the surface only once the answer before it is written, and never
 after an answer that closes the connection. So a write pipelined behind a
