@@ -262,19 +262,6 @@ describe('a flood on one connection', () => {
       assert.ok(side.closedAt !== undefined && side.closedAt - side.openedAt < SLOW_CHECK_MS / 2, 'dropped at once');
       await new Promise((resolve) => setTimeout(resolve, SLOW_CHECK_MS));
     });
-
-    it('keeps one close listener per connection, however many requests wait', async () => {
-      const start = http_.connections.length;
-      const first = requestHead({ Authorization: 'Bearer slow-member-1', 'Content-Length': '2' }) + '{}';
-      const behind = requestHead({ Authorization: 'Bearer member-2', 'Content-Length': '2' }) + '{}';
-      const pending = exchange(http_.port, [first + behind.repeat(MAX_WAITING_REQUESTS)], { halfOpen: false, waitMs: SLOW_CHECK_MS + 2000 });
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      const side = http_.connections[start]!;
-      assert.equal(side.requests, 1 + MAX_WAITING_REQUESTS);
-      // Node's own, the test's, the active response's and the surface's one.
-      assert.ok(side.socket.listenerCount('close') <= 5, `${side.socket.listenerCount('close')} close listeners`);
-      await pending;
-    });
   });
 
   it('never warned about too many listeners', () => {

@@ -117,9 +117,10 @@ with a 500 or a stack trace.
 **The connection after a refusal.** Every answer with `Connection: close` is
 the last on its connection: once it is flushed to the operating system the
 surface destroys the socket (`src/connection.ts`), and nothing more is read.
-A client that sends a small body with its headers gets the answer (30 of 30
-in the tests, 2000 bytes); one still uploading when the answer goes out may
-see a connection reset instead. That holds for a 413 too.
+A client that sends more than a few tens of KiB of body at once with a missing
+or expired token, or a body over the limit, will usually see a connection reset
+and not the 401 or 413. A client that sends `Expect: 100-continue`, or a small
+body, gets the answer.
 
 **Pipelining.** A request sent on the same connection behind another is
 handed to the surface only once the answer before it is written, and never
