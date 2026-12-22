@@ -127,6 +127,24 @@ describe('development mode over HTTP', () => {
       assert.equal(identity.status, 200);
     });
 
+    it('refuses a transfer coding other than chunked with 415 after the token check, and runs nothing', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const before = calls.length;
+      const zipped = gzipSync(JSON.stringify({ query: 'mutation { addNote(body: "zipped") { id } }' }));
+      for (const coding of ['gzip, chunked', 'deflate, chunked', 'GZIP, CHUNKED']) {
+        // The body is held back: the refusal comes from the headers alone, and a
+        // body already in flight could turn it into a reset.
+        const refused = await rawRequest(http_.port, requestHead({ Authorization: 'Bearer member-1', 'Transfer-Encoding': coding }), { body: chunk(zipped), bodyDelayMs: 1500, waitMs: 2500 });
+        assert.equal(refused.status, 415, coding);
+        assert.deepEqual(JSON.parse(refused.text), { errors: [{ message: 'The request body must not be compressed.', extensions: { code: 'BAD_USER_INPUT' } }] }, coding);
+        const anonymous = await rawRequest(http_.port, requestHead({ 'Transfer-Encoding': coding }), { body: chunk(zipped), bodyDelayMs: 1500, waitMs: 2500 });
+        assert.equal(anonymous.status, 401, `${coding} without a token`);
+      }
+      assert.equal(calls.length, before);
+      const plain = await rawRequest(http_.port, requestHead({ Authorization: 'Bearer member-1', 'Transfer-Encoding': 'Chunked' }), { body: chunk(JSON.stringify({ query: WHOAMI })), waitMs: 1500 });
+      assert.equal(plain.status, 200);
+    });
+
     it('never takes a token from a cookie', async () => {
       const { status } = await post(http_.url, undefined, { query: WHOAMI }, { cookie: 'token=member-1; authorization=Bearer member-1' });
       assert.equal(status, 401);

@@ -121,7 +121,7 @@ so does a registered ID. In both modes a request with both is refused.
 | The token check rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
 | A method other than POST, a GET naming a registered query included | 405, `Allow: POST` | `BAD_USER_INPUT` |
 | A body that isn't `application/json` in UTF-8 (multipart included) | 415 | `BAD_USER_INPUT` |
-| A compressed body (a `Content-Encoding` other than `identity`) | 415 | `BAD_USER_INPUT` |
+| A compressed body (a `Content-Encoding` other than `identity`, or a `Transfer-Encoding` other than `chunked`) | 415 | `BAD_USER_INPUT` |
 | An `Accept` that rules out both answer forms (no range covers either at a `q` above 0) | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
