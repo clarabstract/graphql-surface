@@ -50,7 +50,6 @@ export function useRunnerExecute(runner: Runner, logger: Logger): Plugin {
   return {
     onExecute({ setExecuteFn }) {
       setExecuteFn(async (args): Promise<ExecutionResult> => {
-        markExecuted((args.contextValue as { request?: unknown } | undefined)?.request);
         const caller = callerOf(args.contextValue);
         if (!caller) {
           // The token check runs before every request, so this is a fault of ours.
@@ -64,6 +63,8 @@ export function useRunnerExecute(runner: Runner, logger: Logger): Plugin {
             operationName: args.operationName ?? null,
             caller,
           });
+          // Only now is the answer the runner's: a fault of the surface's before this is answered 500.
+          markExecuted((args.contextValue as { request?: unknown } | undefined)?.request);
           return asExecutionResult(result.response);
         } catch (error) {
           // execute never rejects; if it ever does, or answers in another shape, it is masked.

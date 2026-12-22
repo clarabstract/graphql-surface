@@ -54,6 +54,7 @@ describe('createGraphqlSurface', () => {
       two: '{ whoami { userId } echo(text: "x") }',
       aliased: '{ a: whoami { userId } b: whoami { userId } }',
       throughFragment: '{ ...Q } fragment Q on Query { whoami { userId } echo(text: "x") }',
+      spreadTwice: '{ ...F ...F } fragment F on Query { whoami { userId } }',
       mutations: 'mutation { one: addNote(body: "a") { id } two: addNote(body: "b") { id } }',
       operations: 'query A { whoami { userId } } query B { echo(text: "b") }',
     };
@@ -162,6 +163,21 @@ describe('one execution path', () => {
         assert.doesNotMatch(JSON.stringify(body), /password|boom/);
         assert.equal(logger.entries.length, logged + 1);
       }
+    } finally {
+      answer = undefined;
+    }
+  });
+
+  it('answers 500, masked, and logs when execute rejects', async () => {
+    try {
+      answer = () => {
+        throw new Error('runner exploded at /srv/app');
+      };
+      const logged = logger.entries.length;
+      const { status, body } = await post(http_.url, 'member-1', { query: '{ tenant }' });
+      assert.equal(status, 500);
+      assert.deepEqual(body, { errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+      assert.equal(logger.entries.length, logged + 1);
     } finally {
       answer = undefined;
     }

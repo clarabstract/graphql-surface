@@ -31,16 +31,23 @@ export function runsAnyDocument(mode: unknown): boolean {
 
 const BAD_INPUT = { code: graphqlCode('badInput') };
 
-/** The fields a selection set selects at its own level, through fragments. */
-function rootFieldCount(selections: readonly SelectionNode[], fragments: ReadonlyMap<string, FragmentDefinitionNode>, seen = new Set<string>()): number {
+/**
+ * The fields a selection set selects at its own level, as written: every
+ * spread of a fragment counts again, as the runner counts them. `inside`
+ * holds the fragments being expanded, which only guards against a cycle
+ * (validation has already refused one).
+ */
+function rootFieldCount(selections: readonly SelectionNode[], fragments: ReadonlyMap<string, FragmentDefinitionNode>, inside = new Set<string>()): number {
   let count = 0;
   for (const selection of selections) {
     if (selection.kind === Kind.FIELD) count++;
-    else if (selection.kind === Kind.INLINE_FRAGMENT) count += rootFieldCount(selection.selectionSet.selections, fragments, seen);
-    else if (!seen.has(selection.name.value)) {
-      seen.add(selection.name.value);
+    else if (selection.kind === Kind.INLINE_FRAGMENT) count += rootFieldCount(selection.selectionSet.selections, fragments, inside);
+    else if (!inside.has(selection.name.value)) {
       const fragment = fragments.get(selection.name.value);
-      if (fragment) count += rootFieldCount(fragment.selectionSet.selections, fragments, seen);
+      if (!fragment) continue;
+      inside.add(selection.name.value);
+      count += rootFieldCount(fragment.selectionSet.selections, fragments, inside);
+      inside.delete(selection.name.value);
     }
   }
   return count;
