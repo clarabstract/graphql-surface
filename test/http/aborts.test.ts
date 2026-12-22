@@ -45,7 +45,7 @@ describe('clients that disconnect', () => {
 
   before(async () => {
     process.on('unhandledRejection', record);
-    const surface = createGraphqlSurface({ runner: await createRunner(), authenticate: slowAuthenticate, mode: 'development', logger });
+    const surface = createGraphqlSurface({ runner: await createRunner(), tokenCheck: { authenticate: slowAuthenticate }, mode: 'development', logger });
     // Counts handle() calls that haven't settled, to show an aborted request's work ends.
     const server = http.createServer((req, res) => {
       pending++;

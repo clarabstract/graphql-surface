@@ -241,7 +241,7 @@ export function chunk(payload: Buffer | string, last = true): Buffer {
 }
 
 /**
- * A stand-in for jwt-tenant-auth's `authenticate`: `member-<n>` tokens are
+ * A stand-in for jwt-tenant-auth's token check (`tokenCheck`, or its `authenticate` alone): `member-<n>` tokens are
  * callers, a few tokens give each refusal, `throws` is a fault of the token
  * check itself. Only the Authorization header is read.
  */
@@ -264,12 +264,16 @@ export function testAuthenticate(serviceName: string, members = 20) {
       error.name = 'IssuerKeysUnavailableError';
       throw error;
     }
-    if (token === 'two-tenants') return { ok: false, outcome: 'badInput', message: 'Name the tenant with Tenant-Id.' };
+    if (token === 'two-tenants') {
+      return { ok: false, outcome: 'tenantNotNamed', message: 'Name the tenant with Tenant-Id.', tenants: [newWire(), newWire()] };
+    }
+    if (token === 'one-left') return { ok: false, outcome: 'tenantNotNamed', message: 'Name the tenant with Tenant-Id.', tenants: [newWire()] };
+    if (token === 'bad-tenant-header') return { ok: false, outcome: 'badInput', message: 'Tenant-Id does not hold a tenant ID.' };
     if (token === 'other-tenant') return { ok: false, outcome: 'notAllowed', message: 'The token does not list that tenant.' };
     if (token === 'garbage-result') return { ok: 'yes' } as unknown as AuthenticateResult;
     const caller = token ? callers.get(token) : undefined;
     if (caller) return { ok: true, caller, tenants: [caller.tenantId] };
     return { ok: false, outcome: 'unauthenticated', message: 'A valid bearer token is required.' };
   };
-  return { callers, authenticate, calls: () => calls, seen };
+  return { callers, authenticate, tokenCheck: { authenticate }, calls: () => calls, seen };
 }

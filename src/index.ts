@@ -4,6 +4,7 @@ export {
   type GraphqlSurface,
   type GraphqlSurfaceOptions,
 } from './create-graphql-surface.ts';
-export type { Authenticate } from 'jwt-tenant-auth';
+export type { SurfaceTokenCheck } from './authenticate-plugin.ts';
+export type { Logger } from './logging.ts';
 export type { Mode } from './registered-documents.ts';
 export type { Runner } from './run-with-runner-plugin.ts';

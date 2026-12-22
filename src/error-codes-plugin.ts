@@ -1,9 +1,15 @@
 import { GraphQLError, type ExecutionResult } from 'graphql';
 import type { Plugin } from 'graphql-yoga';
-import { MASKED_MESSAGE, OUTCOME_CODES, OUTCOMES, errorDetails, type Logger, type Outcome } from 'graphql-command-runner';
+import { OUTCOME_CODES } from 'graphql-command-runner';
+import { MASKED_MESSAGE, errorDetails, graphqlCode, type CodedOutcome, type Logger } from './logging.ts';
 import { STATUS_BY_OUTCOME, httpOfSurfaceError } from './responses.ts';
 
-const OUTCOME_BY_CODE = new Map<unknown, Outcome>(OUTCOMES.map((o) => [OUTCOME_CODES[o].graphql, o]));
+// Every GraphQL code in the runner's table. FORBIDDEN stands for both
+// missingScope and notAllowed, which answer the same here.
+const OUTCOME_BY_CODE = new Map<unknown, CodedOutcome>();
+for (const [outcome, codes] of Object.entries(OUTCOME_CODES)) {
+  if (codes.graphql !== null && !OUTCOME_BY_CODE.has(codes.graphql)) OUTCOME_BY_CODE.set(codes.graphql, outcome as CodedOutcome);
+}
 
 // Yoga's own codes for a request it can't run (checked against Yoga 6.1.1 and
 // @graphql-tools/executor): all bad input in the table.
@@ -30,7 +36,7 @@ export function markExecuted(request: unknown): void {
  * it, only the table's codes count: a code-less error there came from
  * somewhere the runner didn't mask.
  */
-function outcomeOf(error: GraphQLError, ran: boolean): Outcome | undefined {
+function outcomeOf(error: GraphQLError, ran: boolean): CodedOutcome | undefined {
   const code = error.extensions?.['code'];
   const known = OUTCOME_BY_CODE.get(code);
   if (known) return known;
@@ -63,13 +69,18 @@ export function useTableErrorCodes(logger: Logger): Plugin {
       }
       const own = httpOfSurfaceError(raw);
       const status = ran ? 200 : (own?.status ?? STATUS_BY_OUTCOME[outcome]);
-      return new GraphQLError(outcome === 'internal' ? MASKED_MESSAGE : error.message, {
+      const rewritten = new GraphQLError(outcome === 'internal' ? MASKED_MESSAGE : error.message, {
         nodes: error.nodes,
         source: error.source,
         positions: error.positions,
         path: error.path,
-        extensions: { code: OUTCOME_CODES[outcome].graphql, http: { status, ...(own?.headers ? { headers: own.headers } : {}) } },
+        extensions: { code: graphqlCode(outcome), http: { status, ...(own?.headers ? { headers: own.headers } : {}) } },
       });
+      // The runner's errors come with locations and no source to work them out from.
+      if (rewritten.locations === undefined && error.locations !== undefined) {
+        (rewritten as { locations?: unknown }).locations = error.locations;
+      }
+      return rewritten;
     });
     return out;
   }
@@ -81,7 +92,7 @@ export function useTableErrorCodes(logger: Logger): Plugin {
         else if (result && typeof result === 'object' && !(Symbol.asyncIterator in result)) setResult(rewrite(result as ExecutionResult, ran));
       } catch (error) {
         logger.error('Could not rewrite a GraphQL answer', { error: errorDetails(error) });
-        const masked = new GraphQLError(MASKED_MESSAGE, { extensions: { code: OUTCOME_CODES.internal.graphql, http: { status: 500 } } });
+        const masked = new GraphQLError(MASKED_MESSAGE, { extensions: { code: graphqlCode('internal'), http: { status: 500 } } });
         setResult({ errors: [masked] });
       }
     },

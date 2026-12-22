@@ -125,7 +125,7 @@ describe('a flood on one connection', () => {
   };
 
   before(async () => {
-    http_ = await serveSurface({ runner: await createRunner(), authenticate, mode: 'development', logger });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck: { authenticate }, mode: 'development', logger });
   });
   after(async () => {
     warnings.stop();

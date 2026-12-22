@@ -1,9 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeId, encodeId } from 'graphql-command-runner';
 import { BOOK_ID, SERVICE_NAME, SHELF_ID, calls, createRunner, newWire } from '../fixtures/service.ts';
 import { chunk, post, rawRequest, requestHead, serveSurface, testAuthenticate, type Listening } from '../support/http.ts';
 import { memoryLogger } from '../support/memory-logger.ts';
+import { uuidOf, wireOf } from '../support/ids.ts';
 
 const WHOAMI = '{ whoami { userId roles } }';
 const ECHO = 'query Echo($text: String!) { echo(text: $text) }';
@@ -14,7 +14,7 @@ describe('development mode over HTTP', () => {
   const auth = testAuthenticate(SERVICE_NAME);
 
   before(async () => {
-    http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', logger });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode: 'development', logger });
   });
   after(async () => {
     await http_.close();
@@ -31,19 +31,30 @@ describe('development mode over HTTP', () => {
       assert.equal(calls.length, before);
     });
 
-    it('answers a badInput refusal with 400 and BAD_USER_INPUT, and its message', async () => {
-      const { status, headers, body } = await post(http_.url, 'two-tenants', { query: WHOAMI });
-      assert.equal(status, 400);
-      assert.equal(headers.get('connection'), 'close');
-      assert.equal(headers.get('www-authenticate'), null);
-      assert.deepEqual(body, { errors: [{ message: 'Name the tenant with Tenant-Id.', extensions: { code: 'BAD_USER_INPUT' } }] });
+    it('answers tenantNotNamed with 400 and BAD_USER_INPUT, and its message, never picking a tenant or listing them', async () => {
+      for (const token of ['two-tenants', 'one-left']) {
+        const before = calls.length;
+        const { status, headers, body } = await post(http_.url, token, { query: WHOAMI });
+        assert.equal(status, 400, token);
+        assert.equal(headers.get('connection'), 'close');
+        assert.equal(headers.get('www-authenticate'), null);
+        assert.deepEqual(body, { errors: [{ message: 'Name the tenant with Tenant-Id.', extensions: { code: 'BAD_USER_INPUT' } }] }, token);
+        assert.equal(calls.length, before, `${token}: nothing ran`);
+      }
     });
 
-    it('answers a notAllowed refusal with 403 and PERMISSION_DENIED, and its message', async () => {
+    it('answers a badInput refusal with 400 and BAD_USER_INPUT, and its message', async () => {
+      const { status, headers, body } = await post(http_.url, 'bad-tenant-header', { query: WHOAMI });
+      assert.equal(status, 400);
+      assert.equal(headers.get('connection'), 'close');
+      assert.deepEqual(body, { errors: [{ message: 'Tenant-Id does not hold a tenant ID.', extensions: { code: 'BAD_USER_INPUT' } }] });
+    });
+
+    it('answers a notAllowed refusal with 403 and FORBIDDEN, and its message', async () => {
       const { status, headers, body } = await post(http_.url, 'other-tenant', { query: WHOAMI });
       assert.equal(status, 403);
       assert.equal(headers.get('connection'), 'close');
-      assert.deepEqual(body, { errors: [{ message: 'The token does not list that tenant.', extensions: { code: 'PERMISSION_DENIED' } }] });
+      assert.deepEqual(body, { errors: [{ message: 'The token does not list that tenant.', extensions: { code: 'FORBIDDEN' } }] });
     });
 
     it('answers 500, masked, with Connection: close, when authenticate rejects, and logs the cause', async () => {
@@ -150,7 +161,7 @@ describe('development mode over HTTP', () => {
       const { status, body } = await post(http_.url, 'member-3', { query: WHOAMI });
       assert.equal(status, 200);
       assert.deepEqual(body, { data: { whoami: { userId: auth.callers.get('member-3')!.userId, roles: ['MEMBER'] } } });
-      assert.equal(calls.at(-1)?.userId, decodeId(auth.callers.get('member-3')!.userId));
+      assert.equal(calls.at(-1)?.userId, uuidOf(auth.callers.get('member-3')!.userId));
     });
 
     it('runs introspection in development', async () => {
@@ -171,10 +182,10 @@ describe('development mode over HTTP', () => {
       assert.equal(results.filter(Boolean).length, 100);
     });
 
-    it('lets the runner refuse a caller without the role, as PERMISSION_DENIED', async () => {
+    it('lets the runner refuse a caller without the role, as FORBIDDEN', async () => {
       const { status, body } = await post(http_.url, 'member-1', { query: '{ adminReport }' });
       assert.equal(status, 200);
-      assert.equal(body.errors[0].extensions.code, 'PERMISSION_DENIED');
+      assert.equal(body.errors[0].extensions.code, 'FORBIDDEN');
       assert.equal((await post(http_.url, 'admin', { query: '{ adminReport }' })).body.data.adminReport, 'all good');
     });
 
@@ -226,7 +237,7 @@ describe('development mode over HTTP', () => {
       for (const wholeShelf of [true, false]) {
         const { status, body } = await post(http_.url, 'member-1', { query: 'query($w: Boolean!) { book(wholeShelf: $w) { id title shelf { id } } }', variables: { w: wholeShelf } });
         assert.equal(status, 200);
-        assert.deepEqual(body, { data: { book: { id: encodeId(BOOK_ID), title: 'Dune', shelf: { id: encodeId(SHELF_ID) } } } });
+        assert.deepEqual(body, { data: { book: { id: wireOf(BOOK_ID), title: 'Dune', shelf: { id: wireOf(SHELF_ID) } } } });
       }
     });
 
@@ -261,19 +272,22 @@ describe('development mode over HTTP', () => {
       assert.equal(logger.entries.length, logged);
     });
 
-    it('answers a document nested too deeply to read as BAD_USER_INPUT or runs it, never as an internal error, and logs nothing', async () => {
+    it('answers a document nested too deeply as BAD_USER_INPUT, never as an internal error, runs nothing and logs nothing', async () => {
+      const before = calls.length;
       const logged = logger.entries.length;
-      // 3 tokens a level, so within the token limit, and around where parsing or validating runs out of stack.
-      for (const depth of [1000, 2000, 2500, 3000, 3300]) {
+      // 3 tokens a level, so within the token limit: the deepest run out of
+      // stack in Yoga (400 here), the rest pass it and the runner refuses them
+      // for its depth limit.
+      for (const depth of [20, 1000, 2000, 2500, 3000, 3300]) {
         const query = `{ whoami { ${'... { '.repeat(depth)}userId ${'} '.repeat(depth)}} }`;
         const { status, body } = await post(http_.url, 'member-1', { query });
-        if (body.errors) {
-          assert.equal(status, 400, String(depth));
-          assert.deepEqual(body, { errors: [{ message: 'The document is nested too deeply.', extensions: { code: 'BAD_USER_INPUT' } }] }, String(depth));
-        } else {
-          assert.equal(typeof body.data.whoami.userId, 'string', String(depth));
-        }
+        assert.equal(body.errors?.length, 1, String(depth));
+        assert.deepEqual(body.errors[0].extensions, { code: 'BAD_USER_INPUT' }, String(depth));
+        assert.equal(body.data, undefined, String(depth));
+        if (body.errors[0].message === 'The document is nested too deeply.') assert.equal(status, 400, String(depth));
+        else assert.equal(status, 200, String(depth));
       }
+      assert.equal(calls.length, before);
       assert.equal(logger.entries.length, logged);
     });
 
@@ -446,7 +460,7 @@ describe('a smaller body limit', () => {
   let http_: Listening;
   const auth = testAuthenticate(SERVICE_NAME);
   before(async () => {
-    http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', maxRequestBodySize: 2048, logger: memoryLogger() });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode: 'development', maxRequestBodySize: 2048, logger: memoryLogger() });
   });
   after(async () => {
     await http_.close();

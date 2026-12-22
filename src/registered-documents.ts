@@ -1,8 +1,21 @@
-import { GraphQLError, NoSchemaIntrospectionCustomRule, parse, validate } from 'graphql';
+import {
+  GraphQLError,
+  Kind,
+  NoSchemaIntrospectionCustomRule,
+  parse,
+  specifiedRules,
+  validate,
+  type DocumentNode,
+  type FragmentDefinitionNode,
+  type GraphQLSchema,
+  type OperationDefinitionNode,
+  type SelectionNode,
+} from 'graphql';
 import type { Plugin } from 'graphql-yoga';
 import { usePersistedOperations } from '@graphql-yoga/plugin-persisted-operations';
-import { outcomeCode } from 'graphql-command-runner';
-import type { Runner } from './run-with-runner-plugin.ts';
+import { DOCUMENT_LIMITS } from 'graphql-command-runner';
+import { DOCUMENT_TOO_DEEP } from './bounded-documents-plugin.ts';
+import { graphqlCode } from './logging.ts';
 
 /** The modes a service runs in. Only `development` runs documents that aren't registered. */
 export type Mode = 'development' | 'test' | 'production';
@@ -16,37 +29,68 @@ export function runsAnyDocument(mode: unknown): boolean {
   return mode === 'development';
 }
 
-const NOT_FOUND = { code: outcomeCode('notFound', 'graphql') };
-const BAD_INPUT = { code: outcomeCode('badInput', 'graphql') };
+const BAD_INPUT = { code: graphqlCode('badInput') };
+
+/** The fields a selection set selects at its own level, through fragments. */
+function rootFieldCount(selections: readonly SelectionNode[], fragments: ReadonlyMap<string, FragmentDefinitionNode>, seen = new Set<string>()): number {
+  let count = 0;
+  for (const selection of selections) {
+    if (selection.kind === Kind.FIELD) count++;
+    else if (selection.kind === Kind.INLINE_FRAGMENT) count += rootFieldCount(selection.selectionSet.selections, fragments, seen);
+    else if (!seen.has(selection.name.value)) {
+      seen.add(selection.name.value);
+      const fragment = fragments.get(selection.name.value);
+      if (fragment) count += rootFieldCount(fragment.selectionSet.selections, fragments, seen);
+    }
+  }
+  return count;
+}
 
 /**
- * Checks every registered document once, up front, in every mode. The
- * runner's own rule (`runner.documentProblems`: it parses, is valid against
- * the schema, and holds exactly one operation) is used as it is. On top of
- * that a registered document must use no introspection (`__schema`,
- * `__type`), since production refuses introspection and a registered
- * document runs in production. Returns the problems, one line each, naming the
- * document.
+ * Checks every registered document once, up front, in every mode: it parses
+ * within the runner's token limit, is valid against the schema the runner
+ * serves, holds exactly one operation selecting exactly one root field, and
+ * uses no introspection (`__schema`, `__type`), since production refuses
+ * introspection and a registered document runs in production. Returns the
+ * problems, one line each, naming the document.
+ *
+ * The runner's other rules (such as reading past a link, or one field under
+ * two response keys) are checked when it runs the document, and up front by
+ * `createCommandRunner` for the documents the service registers with it
+ * (`ServiceDefinition.documents`): give it the same ones.
  */
-export function registeredDocumentProblems(runner: Pick<Runner, 'schema' | 'documentProblems'>, documents: ReadonlyMap<string, string>): string[] {
+export function registeredDocumentProblems(schema: GraphQLSchema, documents: ReadonlyMap<string, string>): string[] {
   const problems: string[] = [];
   for (const [id, text] of documents) {
     const name = `registered document ${JSON.stringify(id)}`;
-    let found: unknown;
+    let document: DocumentNode;
     try {
-      found = runner.documentProblems(text);
+      document = parse(text, { maxTokens: DOCUMENT_LIMITS.maxTokens });
     } catch (error) {
-      found = [`the runner couldn't check it: ${error instanceof Error ? error.message : String(error)}`];
-    }
-    if (!Array.isArray(found)) found = ['the runner returned no list of problems for it'];
-    if ((found as string[]).length) {
-      for (const problem of found as string[]) problems.push(`${name}: ${problem}`);
+      problems.push(`${name}: it doesn't parse: ${error instanceof RangeError ? DOCUMENT_TOO_DEEP : error instanceof Error ? error.message : String(error)}`);
       continue;
     }
-    // The runner found it sound, so it parses; only introspection is left.
-    for (const error of validate(runner.schema, parse(text), [NoSchemaIntrospectionCustomRule])) {
-      problems.push(`${name}: ${error.message}`);
+    let errors: readonly GraphQLError[];
+    try {
+      errors = validate(schema, document, [...specifiedRules, NoSchemaIntrospectionCustomRule]);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      errors = [new GraphQLError(DOCUMENT_TOO_DEEP)];
     }
+    if (errors.length) {
+      for (const error of errors) problems.push(`${name}: ${error.message}`);
+      continue;
+    }
+    const operations = document.definitions.filter((d): d is OperationDefinitionNode => d.kind === Kind.OPERATION_DEFINITION);
+    if (operations.length !== 1) {
+      problems.push(`${name}: it holds ${operations.length} operations, and a document holds exactly one`);
+      continue;
+    }
+    const fragments = new Map(
+      document.definitions.filter((d): d is FragmentDefinitionNode => d.kind === Kind.FRAGMENT_DEFINITION).map((d) => [d.name.value, d]),
+    );
+    const roots = rootFieldCount(operations[0]!.selectionSet.selections, fragments);
+    if (roots !== 1) problems.push(`${name}: it selects ${roots} root fields, and a document selects exactly one`);
   }
   return problems;
 }
@@ -73,7 +117,8 @@ export function useRegisteredDocuments(anyDocument: boolean, documents: Readonly
     // A Map, so no ID can reach an inherited property such as `constructor`.
     getPersistedOperation: (id: string) => documents.get(id) ?? null,
     customErrors: {
-      notFound: { message: 'No registered document has that ID.', extensions: NOT_FOUND },
+      // No GraphQL code stands for a missing document: it is the request's fault.
+      notFound: { message: 'No registered document has that ID.', extensions: BAD_INPUT },
       keyNotFound: {
         message: production
           ? 'Name a registered document by its ID in extensions.persistedQuery.sha256Hash.'

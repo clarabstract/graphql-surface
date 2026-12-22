@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'graphql-yoga';
-import { errorDetails, type Logger } from 'graphql-command-runner';
+import { errorDetails, type Logger } from './logging.ts';
 import { sendContinueIfAsked } from 'node-http-refusal';
 import { callerOf } from './authenticate-plugin.ts';
 import { internalRefusal, refusal, surfaceError } from './responses.ts';

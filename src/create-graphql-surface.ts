@@ -2,10 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
 import { useBoundedDocuments } from './bounded-documents-plugin.ts';
-import { MASKED_MESSAGE, consoleLogger, errorDetails, neverThrowingLogger, outcomeCode, type Logger } from 'graphql-command-runner';
-import type { Authenticate } from 'jwt-tenant-auth';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, closeConnectionAfterAnswer, isBodySizeLimit, takeRequestInTurn } from 'node-http-refusal';
-import { useAuthenticateFirst } from './authenticate-plugin.ts';
+import { useAuthenticateFirst, type SurfaceTokenCheck } from './authenticate-plugin.ts';
+import { MASKED_MESSAGE, consoleLogger, errorDetails, graphqlCode, neverThrowingLogger, type Logger } from './logging.ts';
 import { useRequestBodyLimit } from './body-limit-plugin.ts';
 import { useNoHealthCheck } from './no-health-check-plugin.ts';
 import { useTableErrorCodes } from './error-codes-plugin.ts';
@@ -18,20 +17,24 @@ import { yogaLogger } from './yoga-logger.ts';
 export const GRAPHQL_PATH = '/graphql';
 
 export interface GraphqlSurfaceOptions {
-  /** The command runner: its schema, and its `execute`, which runs every document. */
+  /** The command runner: the schema it serves (`service.schema`), and its `execute`, which runs every document. */
   runner: Runner;
-  /** The one token check. The surface verifies no tokens itself. */
-  authenticate: Authenticate;
+  /** The one token check, from jwt-tenant-auth's `createTokenCheck`. The surface verifies no tokens itself. */
+  tokenCheck: SurfaceTokenCheck;
   /**
    * The service's mode. Exactly `'development'` runs any document; anything
    * else (`'test'`, `'production'`, another string, or nothing) runs only
    * registered documents and refuses introspection.
    */
   mode?: string;
-  /** Registered documents, by ID. */
+  /**
+   * Registered documents, by ID. Give the runner the same texts as the
+   * service's `documents`, so that it checks them fully before it starts.
+   */
   registeredDocuments?: Readonly<Record<string, string>>;
   /** The largest request body accepted, in bytes. 1 MiB by default. */
   maxRequestBodySize?: number;
+  /** Where failures are logged. Console by default; one that throws is ignored. */
   logger?: Logger;
 }
 
@@ -59,28 +62,29 @@ function readDocuments(given: unknown, problems: string[]): Map<string, string> 
 /**
  * The GraphQL endpoint, for the host's router to send `/graphql` to. Throws a
  * TypeError naming every problem with the options, including any registered
- * document that doesn't parse, isn't valid against the schema or uses
- * introspection.
+ * document that doesn't parse, isn't valid against the schema, isn't one
+ * operation selecting one root field, or uses introspection.
  */
 export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSurface {
   const problems: string[] = [];
   const runner = options?.runner;
-  if (!runner || !isSchema(runner.schema) || typeof runner.execute !== 'function' || typeof runner.documentProblems !== 'function') {
-    problems.push('runner must be a command runner with a schema, execute and documentProblems');
+  if (!runner || !isSchema(runner.service?.schema) || typeof runner.execute !== 'function') {
+    problems.push('runner must be a command runner, with service.schema and execute');
   }
-  if (typeof options?.authenticate !== 'function') problems.push('authenticate must be a function');
+  if (typeof options?.tokenCheck?.authenticate !== 'function') problems.push('tokenCheck must be a token check, with authenticate');
   const anyDocument = runsAnyDocument(options?.mode);
   const maxRequestBodySize = options?.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
   if (!isBodySizeLimit(maxRequestBodySize)) problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
   const documents = readDocuments(options?.registeredDocuments, problems);
-  if (problems.length === 0) problems.push(...registeredDocumentProblems(runner, documents));
+  if (problems.length === 0) problems.push(...registeredDocumentProblems(runner.service.schema, documents));
   if (problems.length) throw new TypeError(`The GraphQL surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
   // Safe to call from any hook: a logger that throws would otherwise fail the
   // request, and whatwg-node answers a hook's failure with the error's stack.
   const logger = neverThrowingLogger(options.logger ?? consoleLogger);
   const yoga = createYoga({
-    schema: runner.schema,
+    // The schema as the runner serves it. It has no resolvers: every document runs through execute.
+    schema: runner.service.schema,
     graphqlEndpoint: GRAPHQL_PATH,
     // Off: everything a request can reach without a document, and every way
     // in but a JSON POST.
@@ -97,7 +101,7 @@ export function createGraphqlSurface(options: GraphqlSurfaceOptions): GraphqlSur
     logging: yogaLogger(logger),
     plugins: [
       // Puts its hook ahead of every other plugin's onRequest.
-      useAuthenticateFirst(options.authenticate, logger),
+      useAuthenticateFirst(options.tokenCheck, logger),
       useNoHealthCheck(),
       useJsonPostOnly(),
       useRequestBodyLimit(maxRequestBodySize, logger),
@@ -156,7 +160,7 @@ async function send(req: IncomingMessage, res: ServerResponse, response: Respons
     logger.error('could not read the GraphQL answer', { error: errorDetails(error) });
     closeConnectionAfterAnswer(req, res);
     status = 500;
-    body = Buffer.from(JSON.stringify({ errors: [{ message: MASKED_MESSAGE, extensions: { code: outcomeCode('internal', 'graphql') } }] }));
+    body = Buffer.from(JSON.stringify({ errors: [{ message: MASKED_MESSAGE, extensions: { code: graphqlCode('internal') } }] }));
     headers['content-type'] = 'application/json; charset=utf-8';
     headers['connection'] = 'close';
   }

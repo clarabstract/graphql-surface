@@ -26,7 +26,7 @@ describe('the surface with the real token check', () => {
     // check list the local issuer, and the surface runs registered documents only.
     issuer = await startLocalIssuer({ mode: 'test' });
     const tokenCheck = createTokenCheck({ mode: 'test', audience: AUDIENCE, trustedIssuers: [issuer.trustedIssuer] });
-    http_ = await serveSurface({ runner: await createRunner(), authenticate: tokenCheck.authenticate, mode: 'test', registeredDocuments, logger: memoryLogger() });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck, mode: 'test', registeredDocuments, logger: memoryLogger() });
   });
   after(async () => {
     await http_.close();
@@ -59,18 +59,18 @@ describe('the surface with the real token check', () => {
     }
   });
 
-  it('refuses a tenant the token does not list with 403 PERMISSION_DENIED', async () => {
+  it('refuses a tenant the token does not list with 403 FORBIDDEN', async () => {
     const { status, headers, body } = await post(http_.url, await token({ [home]: ['MEMBER'] }), byId, { 'Tenant-Id': work });
     assert.equal(status, 403);
     assert.equal(headers.get('connection'), 'close');
-    assert.equal(body.errors[0].extensions.code, 'PERMISSION_DENIED');
+    assert.equal(body.errors[0].extensions.code, 'FORBIDDEN');
   });
 
   it('refuses a token that lists no tenant as not allowed, and one with no user as unauthenticated', async () => {
     const noTenant = await post(http_.url, await token({}), byId);
     assert.equal(noTenant.status, 403);
-    assert.equal(noTenant.body.errors[0].extensions.code, 'PERMISSION_DENIED');
-    const noUser = await issuer.issueToken({ audience: AUDIENCE, userId, tenants: { [home]: ['MEMBER'] }, scopes, claims: { [`${issuer.namespace}user_id`]: undefined } });
+    assert.equal(noTenant.body.errors[0].extensions.code, 'FORBIDDEN');
+    const noUser = await issuer.issueToken({ audience: AUDIENCE, userId, tenants: { [home]: ['MEMBER'] }, scopes, claims: { [`${issuer.trustedIssuer.claims.namespace}user_id`]: undefined } });
     const refused = await post(http_.url, noUser, byId);
     assert.equal(refused.status, 401);
     assert.equal(refused.body.errors[0].extensions.code, 'UNAUTHENTICATED');
@@ -83,6 +83,24 @@ describe('the surface with the real token check', () => {
     assert.equal(body.errors[0].extensions.code, 'BAD_USER_INPUT');
     const named = await post(http_.url, await token({ [home]: ['MEMBER'], [work]: ['ADMIN'] }), byId, { 'Tenant-Id': work });
     assert.deepEqual(named.body.data.whoami.roles, ['ADMIN']);
+  });
+
+  it('never picks the one tenant left after a tenant listed twice in different case is dropped: 400 BAD_USER_INPUT', async () => {
+    const twice = await token({ [home]: ['MEMBER'], [home.toUpperCase()]: ['ADMIN'], [work]: ['MEMBER'] });
+    const { status, body } = await post(http_.url, twice, byId);
+    assert.equal(status, 400);
+    assert.deepEqual(Object.keys(body), ['errors']);
+    assert.equal(body.errors[0].extensions.code, 'BAD_USER_INPUT');
+    assert.doesNotMatch(JSON.stringify(body), new RegExp(work), 'the answer lists no tenant');
+    const named = await post(http_.url, twice, byId, { 'Tenant-Id': work });
+    assert.equal(named.status, 200);
+    assert.deepEqual(named.body.data.whoami.roles, ['MEMBER']);
+  });
+
+  it('runs in the default tenant when the token marks one and the request names none', async () => {
+    const { status, body } = await post(http_.url, await token({ [home]: ['MEMBER'], [work]: ['ADMIN'] }, { defaultTenant: work }), byId);
+    assert.equal(status, 200);
+    assert.deepEqual(body.data.whoami.roles, ['ADMIN']);
   });
 
   it('ignores X-Tenant-Id: only Tenant-Id names the tenant', async () => {

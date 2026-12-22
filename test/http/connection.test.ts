@@ -25,7 +25,7 @@ describe('the connection around a refusal', () => {
   const logger = memoryLogger();
 
   before(async () => {
-    http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', logger });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode: 'development', logger });
   });
   after(async () => {
     await http_.close();

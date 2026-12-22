@@ -26,7 +26,7 @@ for (const [label, mode] of [
     const auth = testAuthenticate(SERVICE_NAME);
 
     before(async () => {
-      const options: GraphqlSurfaceOptions = { runner: await createRunner(), authenticate: auth.authenticate, registeredDocuments, logger: memoryLogger() };
+      const options: GraphqlSurfaceOptions = { runner: await createRunner(), tokenCheck: auth.tokenCheck, registeredDocuments, logger: memoryLogger() };
       if (mode) options.mode = mode;
       http_ = await serveSurface(options);
     });
@@ -73,11 +73,11 @@ for (const [label, mode] of [
       }
     });
 
-    it('answers an unknown ID with 404 and NOT_FOUND, inherited property names included', async () => {
+    it('answers an unknown ID with 400 and BAD_USER_INPUT, inherited property names included', async () => {
       for (const id of ['nope', 'constructor', '__proto__', 'toString', 'hasOwnProperty', '']) {
         const { status, body } = await post(http_.url, 'member-1', byId(id));
-        assert.equal(status, 404, id);
-        assert.deepEqual(body, { errors: [{ message: 'No registered document has that ID.', extensions: { code: 'NOT_FOUND' } }] }, id);
+        assert.equal(status, 400, id);
+        assert.deepEqual(body, { errors: [{ message: 'No registered document has that ID.', extensions: { code: 'BAD_USER_INPUT' } }] }, id);
       }
     });
 
@@ -115,7 +115,7 @@ describe('development mode with registered documents', () => {
   let http_: Listening;
   const auth = testAuthenticate(SERVICE_NAME);
   before(async () => {
-    http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', registeredDocuments, logger: memoryLogger() });
+    http_ = await serveSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode: 'development', registeredDocuments, logger: memoryLogger() });
   });
   after(async () => {
     await http_.close();
@@ -126,8 +126,8 @@ describe('development mode with registered documents', () => {
     assert.equal((await post(http_.url, 'member-1', { query: WHOAMI })).body.data.whoami.userId, auth.callers.get('member-1')!.userId);
   });
 
-  it('still refuses an ID together with a document, and answers an unknown ID with NOT_FOUND', async () => {
+  it('still refuses an ID together with a document, and answers an unknown ID as bad input', async () => {
     assert.equal((await post(http_.url, 'member-1', byId('whoami-v1', { query: '{ adminReport }' }))).status, 400);
-    assert.equal((await post(http_.url, 'member-1', byId('nope'))).body.errors[0].extensions.code, 'NOT_FOUND');
+    assert.equal((await post(http_.url, 'member-1', byId('nope'))).body.errors[0].extensions.code, 'BAD_USER_INPUT');
   });
 });

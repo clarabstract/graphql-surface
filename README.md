@@ -24,7 +24,7 @@ import { createGraphqlSurface } from 'graphql-surface';
 
 const graphql = createGraphqlSurface({
   runner,                                  // from createCommandRunner
-  authenticate: tokenCheck.authenticate,   // from createTokenCheck
+  tokenCheck,                              // from createTokenCheck
   mode: settings.mode,                     // the service's one mode: exactly 'development' runs any document
   registeredDocuments: { 'whoami-v1': '{ whoami { userId } }' }, // ID -> document text
   maxRequestBodySize: 1024 * 1024,         // the default
@@ -43,29 +43,31 @@ misspelt value included, runs registered documents only. Nothing reads
 `NODE_ENV`.
 
 `createGraphqlSurface` throws a `TypeError` naming every problem when the
-options can't be served, in every mode. Each registered document is checked by
-the runner's own `runner.documentProblems` (it doesn't parse, isn't valid
-against the schema, isn't exactly one operation, or reads past a link: a
-document that names more than one root field, aliases of one field included,
-or that selects anything but `id` or `__typename` of a linked entity,
-refuses to start), and the surface adds one more rule: no introspection. Each problem line names the
-document's ID. A runner without a `documentProblems` function is refused.
+options can't be served, in every mode. Each registered document must parse
+within the runner's token limit, be valid against the schema the runner serves
+(`runner.service.schema`), hold exactly one operation selecting exactly one
+root field (aliases and fragments counted), and use no introspection. Each
+problem line names the document's ID. The runner's finer rules (reading past
+a link, one field under two response keys) are checked by `execute` on every
+run, and up front by `createCommandRunner` for the documents a service
+registers with it: give the runner the same texts as its `documents`, so a
+document that breaks one refuses to start there.
 
 A link from one entity to another gives only the linked entity's ID here, as
 on every other surface: `book { shelf { id } }` runs, and `book { shelf {
-name } }` is refused, whatever the handler returned for the shelf. A
-registered document that reads past a link refuses to start; one sent in
-development is answered `BAD_USER_INPUT`, naming the link and the field,
-and nothing runs. The rule and its exact terms are the runner's (see its
+name } }` is refused, whatever the handler returned for the shelf: it is
+answered `BAD_USER_INPUT`, naming the link and the field, and nothing runs. The rule and its exact terms are the runner's (see its
 README, "A link gives only the ID"). Returning linked entities on request
 (expansion) is not built.
 
 A document may hold at most 10,000 tokens (the runner's
-`MAX_DOCUMENT_TOKENS`). Yoga parses and validates before the runner is
-called, so the surface applies the runner's bounds there: a longer document
+`DOCUMENT_LIMITS.maxTokens`). Yoga parses and validates before the runner is
+called, so the surface applies the token limit there: a longer document
 stops being parsed, and one nested so deeply that parsing or validating it
 runs out of stack is refused, both as `BAD_USER_INPUT` with 400 and no log
-line. A registered document over the limit refuses to start.
+line. Any other document over `DOCUMENT_LIMITS`, such as one nested past
+`maxDepth`, is refused by the runner, as `BAD_USER_INPUT` with 200. A
+registered document over the token limit refuses to start.
 
 ## Exports
 
@@ -73,12 +75,12 @@ line. A registered document over the limit refuses to start.
 | --- | --- |
 | `createGraphqlSurface(options)` | Returns `{ path: '/graphql', handle(req, res) }` |
 | `GRAPHQL_PATH` | `'/graphql'` |
-| `GraphqlSurfaceOptions`, `GraphqlSurface`, `Authenticate` (jwt-tenant-auth's), `Mode`, `Runner` | Types |
+| `GraphqlSurfaceOptions`, `GraphqlSurface`, `SurfaceTokenCheck` (the `authenticate` of jwt-tenant-auth's `TokenCheck`), `Logger` (its `FailureLogger`), `Mode`, `Runner` (`service` and `execute` of the runner) | Types |
 
 The connection handling below (closing after a refusal, taking pipelined
 requests in turn) is [node-http-refusal](../node-http-refusal)'s, and the
 logging of a token check that throws is jwt-tenant-auth's
-`logAuthenticateFailure`; a host imports them from there.
+`callerOrRefusal`; a host imports them from there.
 
 ## The request
 
@@ -112,18 +114,19 @@ so does a registered ID. In both modes a request with both is refused.
 
 | Request | Status | `extensions.code` |
 | --- | --- | --- |
-| No valid token (`authenticate` says `unauthenticated`) | 401, `WWW-Authenticate: Bearer` | `UNAUTHENTICATED` |
-| `authenticate` says `badInput` (e.g. no tenant chosen) | 400 | `BAD_USER_INPUT` |
-| `authenticate` says `notAllowed` (tenant not in the token) | 403 | `PERMISSION_DENIED` |
-| `authenticate` rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
+| No valid token (the token check says `unauthenticated`) | 401, `WWW-Authenticate: Bearer` | `UNAUTHENTICATED` |
+| The token check says `tenantNotNamed` (no `Tenant-Id`, no default, and the token lists several, or one left after a tenant listed twice was dropped) | 400 | `BAD_USER_INPUT` |
+| The token check says `badInput` (a malformed `Tenant-Id`) | 400 | `BAD_USER_INPUT` |
+| The token check says `notAllowed` (no tenant, or not the one named) | 403 | `FORBIDDEN` |
+| The token check rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
 | A method other than POST, a GET naming a registered query included | 405, `Allow: POST` | `BAD_USER_INPUT` |
 | A body that isn't `application/json` in UTF-8 (multipart included) | 415 | `BAD_USER_INPUT` |
 | An `Accept` that rules out both answer forms (no range covers either at a `q` above 0) | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
-| An unknown ID | 404 | `NOT_FOUND` |
+| An unknown ID | 400 | `BAD_USER_INPUT` |
 | Not JSON, a batch, a syntax error, an invalid document, a wrong or missing operation name | 400 | `BAD_USER_INPUT` |
-| A document that ran | 200 | whatever `runner.execute` returned |
+| A document that ran | 200 | the runner's `response`: no error for `ok`, `notFound` and `declaredError`, else its outcome's code (a missing scope or role is `FORBIDDEN`) |
 
 These three request-form refusals are for a caller with a valid token; without
 one, every request gets the 401 above whatever its method, type or `Accept`.
@@ -131,8 +134,11 @@ The operation never runs.
 
 The first eight rows (and 413 for a stated length) are answered before any
 of the body is read; a chunked body over the limit is refused as soon as it
-crosses it. All of them carry `Connection: close`. The message of an
-`authenticate` refusal is its `message`. The `Host` header plays no part: a
+crosses it. All of them carry `Connection: close`. The message of a token
+check refusal is its `message`. A GraphQL request names its tenant only in
+the `Tenant-Id` header, so `tenantNotNamed` is answered at once: the surface
+never picks one of the token's tenants, even when only one is left, and
+doesn't send the list. The `Host` header plays no part: a
 malformed one (`a b`, `[`) is served like any other request, never answered
 with a 500 or a stack trace.
 
@@ -178,8 +184,8 @@ requests, which Node's parser frames in C++ before JavaScript runs again).
 Before the token check answers, a body is read only until the request's
 stream buffer (16 KiB) is full.
 
-**Token check failures in the log.** `authenticate` rejecting is a 500, and
-is logged by jwt-tenant-auth's `logAuthenticateFailure`: at error with its cause. jwt-tenant-auth's
+**Token check failures in the log.** The token check rejecting is a 500, and
+is logged by jwt-tenant-auth's `callerOrRefusal`: at error with its cause. jwt-tenant-auth's
 `IssuerKeysUnavailableError` (told by its `name`) is different: anyone can
 cause it with a forged token naming a trusted issuer, so it is logged at
 warn with the error's message (which names the key URL) and no stack or
@@ -216,7 +222,10 @@ and logged. A logger that throws is ignored rather than failing the request.
   loudly. The host owns liveness.
 - **One execution path:** a plugin replaces Yoga's executor with
   `runner.execute({ document, variables, operationName, caller })`, so Yoga
-  parses and validates, and the runner runs. Subscriptions aren't served.
+  parses and validates against `runner.service.schema`, and the runner runs.
+  `document` is the text the request sent (for a registered document, the
+  registered text), and the answer is the runner's `response`. Subscriptions
+  aren't served.
 - **Registered documents** use
   [`@graphql-yoga/plugin-persisted-operations`](https://the-guild.dev/graphql/yoga-server/docs/features/persisted-operations)
   4.1.1, looked up in a `Map` (so `constructor` and the like are unknown
@@ -250,9 +259,10 @@ npm run test:unit
 
 The tests serve a small schema through the real `createCommandRunner`, over a
 stand-in for postgres.js (`test/fixtures/service.ts`), so no database runs.
-The stand-in answers pg-tenant-guard's server version query, and its opening
-and closing queries, as a clean PostgreSQL 18 connection would, so it has to
-follow changes to them. `test/http/flood.test.ts` measures what one
+The stand-in answers pg-tenant-guard's wall check, server version query, and
+its opening and closing queries, as a clean PostgreSQL 18 connection would,
+telling them apart by the names they hold, so it has to follow changes to
+them. `test/http/flood.test.ts` measures what one
 connection without a token costs (requests framed, event-loop delay, how long
 the connection lives).
 One file uses jwt-tenant-auth's real token check against its local issuer.

@@ -1,13 +1,9 @@
 // A small service for the surface's tests, run by the real command runner
 // over a stand-in for postgres.js, so no database is needed.
-import path from 'node:path';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import type { Sql } from 'postgres';
-import { createCommandRunner, declaredError, encodeId, newId, type CommandRunner, type Handler } from 'graphql-command-runner';
-import { memoryLogger } from '../support/memory-logger.ts';
+import { createCommandRunner, newId, type CommandRunner, type FailureRecord, type Handler } from 'graphql-command-runner';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+export { newWire } from '../support/ids.ts';
 
 export const SERVICE_NAME = 'notes';
 
@@ -16,7 +12,7 @@ schema { query: Query mutation: Mutation }
 
 enum Role { MEMBER ADMIN }
 
-type Whoami {
+type Whoami @spec(path: "value-types.whoami") {
   userId: ID!
   roles: [String!]!
 }
@@ -47,7 +43,7 @@ type Query {
 
 type Mutation {
   """Adds a note, refused when the body is taken."""
-  addNote(body: String!): AddNotePayload! @effect(kind: WRITE) @allow(roles: [MEMBER])
+  addNote(body: String!): AddNotePayload! @effect(kind: WRITE, idempotent: true) @allow(roles: [MEMBER])
 }
 
 type AddNotePayload {
@@ -62,9 +58,12 @@ type BodyTaken implements Error {
 }
 `;
 
-export const typeDefs = [readFileSync(path.join(here, 'framework.graphql'), 'utf8'), SCHEMA];
+export const ENTITY_SPECS = [
+  'entity: shelf\nproperties:\n  name:\n    type: short-text\n',
+  'entity: book\nproperties:\n  title:\n    type: short-text\n  shelf:\n    type: short-text\n',
+];
 
-/** Every call a handler saw, in order. */
+/** Every call a handler saw, in order, with the caller's user ID as the handler saw it (a UUID). */
 export const calls: { operation: string; userId: string }[] = [];
 
 export const BOOK_ID = newId();
@@ -93,47 +92,36 @@ export const handlers: Record<string, Handler> = {
   },
   addNote({ args, caller }) {
     calls.push({ operation: 'addNote', userId: caller.userId });
-    if (args.body === 'taken') return { id: null, errors: [declaredError('BodyTaken', { message: 'That body is taken.' })] };
-    return { id: newId() };
+    if (args.body === 'taken') return { id: null, errors: [{ __typename: 'BodyTaken', message: 'That body is taken.' }] };
+    return { id: newId(), errors: [] };
   },
 };
 
 /**
- * A postgres.js stand-in: the startup wall check finds nothing, the key table
- * check finds the table, and a
- * transaction runs its callback. pg-tenant-guard's opening query (it sets the
- * tenant, user and roles, given as parameters) and its closing state check are
- * answered as Postgres would answer them on a clean connection: the settings
- * it set, one transaction start time, no temporary tables and no held cursors.
+ * A postgres.js stand-in that answers pg-tenant-guard's own queries the way
+ * Postgres would on a clean connection: the wall check finds no gaps, the
+ * scope it sets reads back unchanged, one transaction throughout, nothing
+ * left on the connection. It tells them apart by the names they hold, as the
+ * runner's own stand-in does. Handlers' queries return no rows.
  */
 function fakeSql(): Sql {
   let transactions = 0;
-  // A query on the pool itself is the runner's startup check of its idempotency key table: there is one.
-  const pool = () => Promise.resolve([{ ready: true }]);
+  const pool = () => Promise.resolve([]);
   const sql = Object.assign(pool, {
-    async unsafe() {
-      return [];
-    },
     async begin(_mode: string, fn: (tx: unknown) => Promise<unknown>) {
-      const state: Record<string, unknown> = {
-        tenant_id: null,
-        user_id: null,
-        roles: null,
-        // The transaction's start time, which marks it as the same transaction.
-        xact_start: `${1_700_000_000 + ++transactions}.000001`,
-        temp_tables: 0,
-        held_cursors: 0,
-      };
-      // The wall check first asks for the server's version (it needs 15 or later): this is 18.
-      const tx = (strings?: TemplateStringsArray) =>
-        Promise.resolve(Object.assign(strings?.join('').includes('server_version_num') ? [{ num: 180000, version: '18.0' }] : [], { count: 0 }));
-      tx.unsafe = async (text: string, params: unknown[] = []) => {
-        if (text.includes('set_config')) {
-          [, state.tenant_id, , state.user_id, , state.roles] = params;
-          return [{ xact_start: state.xact_start }];
+      let state: Record<string, unknown> | undefined;
+      // The transaction's start time, which marks it as the same transaction.
+      const started = `${1_700_000_000 + ++transactions}.000001`;
+      const tx = () => Promise.resolve(Object.assign([], { count: 0 }));
+      tx.unsafe = async (text: string, values: unknown[] = []): Promise<unknown[]> => {
+        if (text.includes('check_name')) return [];
+        if (text.includes('server_version_num')) return [{ num: 180000, version: '18.0', login: 'service_login' }];
+        if (text.includes("set_config('app.tenant_id'")) {
+          const [, tenantId, userId, roles] = values;
+          state = { tenant_id: tenantId, user_id: userId, roles, xact_start: started, temp_tables: 0, held_cursors: 0 };
+          return [{ xact_start: started }];
         }
-        // The closing state check; anything else (the startup wall check) finds nothing.
-        if (text.includes("current_setting('app.tenant_id', true) as tenant_id")) return [{ ...state }];
+        if (state && text.includes('held_cursors')) return [{ ...state }];
         return [];
       };
       return fn(tx);
@@ -142,8 +130,16 @@ function fakeSql(): Sql {
   return sql as unknown as Sql;
 }
 
-export async function createRunner(): Promise<CommandRunner> {
-  return createCommandRunner({ typeDefs, handlers, sql: fakeSql(), serviceName: SERVICE_NAME, logger: memoryLogger() });
-}
+/** What the runner logged for each internal outcome. */
+export const failures: FailureRecord[] = [];
 
-export const newWire = () => encodeId(newId())!;
+export async function createRunner(): Promise<CommandRunner> {
+  return createCommandRunner({
+    name: SERVICE_NAME,
+    schema: SCHEMA,
+    entitySpecs: ENTITY_SPECS,
+    handlers,
+    sql: fakeSql(),
+    logFailure: (record) => void failures.push(record),
+  });
+}

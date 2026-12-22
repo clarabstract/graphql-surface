@@ -64,7 +64,7 @@ describe('the surface over HTTP/2', () => {
   const auth = testAuthenticate(SERVICE_NAME);
 
   before(async () => {
-    const surface = createGraphqlSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode: 'development', maxRequestBodySize: 64 * KiB, logger: memoryLogger() });
+    const surface = createGraphqlSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode: 'development', maxRequestBodySize: 64 * KiB, logger: memoryLogger() });
     const handle = (req: http.IncomingMessage, res: http.ServerResponse) => {
       // What the surface (Yoga included) takes of each body: every chunk read from a request is emitted as 'data'.
       const emit = req.emit.bind(req);

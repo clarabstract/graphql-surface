@@ -33,7 +33,7 @@ for (const mode of ['production', 'development'] as const) {
     const valid = { authorization: 'Bearer member-1' };
 
     before(async () => {
-      http_ = await serveSurface({ runner: await createRunner(), authenticate: auth.authenticate, mode, registeredDocuments, logger: memoryLogger() });
+      http_ = await serveSurface({ runner: await createRunner(), tokenCheck: auth.tokenCheck, mode, registeredDocuments, logger: memoryLogger() });
     });
     after(async () => {
       await http_.close();
