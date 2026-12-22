@@ -270,6 +270,8 @@ export function testAuthenticate(serviceName: string, members = 20) {
     if (token === 'one-left') return { ok: false, outcome: 'tenantNotNamed', message: 'Name the tenant with Tenant-Id.', tenants: [newWire()] };
     if (token === 'bad-tenant-header') return { ok: false, outcome: 'badInput', message: 'Tenant-Id does not hold a tenant ID.' };
     if (token === 'other-tenant') return { ok: false, outcome: 'notAllowed', message: 'The token does not list that tenant.' };
+    if (token === 'long-message') return { ok: false, outcome: 'unauthenticated', message: `The token was refused: ${'x'.repeat(5000)}` };
+    if (token === 'long-tenant-message') return { ok: false, outcome: 'tenantNotNamed', message: 'y'.repeat(5000), tenants: [newWire(), newWire()] };
     if (token === 'garbage-result') return { ok: 'yes' } as unknown as AuthenticateResult;
     const caller = token ? callers.get(token) : undefined;
     if (caller) return { ok: true, caller, tenants: [caller.tenantId] };

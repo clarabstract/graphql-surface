@@ -12,7 +12,8 @@ import { refusal } from './responses.ts';
 const ANSWER_TYPES = ['application/json', 'application/graphql-response+json'];
 
 /**
- * Refuses any method but POST, any body but JSON in UTF-8, and any Accept that
+ * Refuses any method but POST, any body but JSON in UTF-8, any compressed
+ * body (a `Content-Encoding` other than `identity`), and any Accept that
  * rules out both answer forms. Yoga picks the answer's form from the Accept
  * header without weighing q, so the header is replaced with the one form it
  * lets through first.
@@ -26,6 +27,13 @@ export function useJsonPostOnly(): Plugin {
       }
       if (utf8MediaType(request.headers.get('content-type') ?? undefined) !== 'application/json') {
         endResponse(refusal(fetchAPI, 'badInput', 'The request body must be application/json, in UTF-8.', { status: 415 }));
+        return;
+      }
+      // Nothing here decompresses a body, so a compressed one is refused
+      // rather than read: the body limit then always counts what is parsed.
+      const encoding = request.headers.get('content-encoding');
+      if (encoding !== null && encoding.trim().toLowerCase() !== 'identity') {
+        endResponse(refusal(fetchAPI, 'badInput', 'The request body must not be compressed.', { status: 415 }));
         return;
       }
       const answerType = answerMediaType(request.headers.get('accept') ?? undefined, ANSWER_TYPES);

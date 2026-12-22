@@ -121,6 +121,7 @@ so does a registered ID. In both modes a request with both is refused.
 | The token check rejects, or returns something else | 500, masked | `INTERNAL_SERVER_ERROR` |
 | A method other than POST, a GET naming a registered query included | 405, `Allow: POST` | `BAD_USER_INPUT` |
 | A body that isn't `application/json` in UTF-8 (multipart included) | 415 | `BAD_USER_INPUT` |
+| A compressed body (a `Content-Encoding` other than `identity`) | 415 | `BAD_USER_INPUT` |
 | An `Accept` that rules out both answer forms (no range covers either at a `q` above 0) | 406 | `BAD_USER_INPUT` |
 | A body over the limit, stated or chunked | 413 | `BAD_USER_INPUT` |
 | Outside development: a `query`, or an ID and a `query` | 400 | `BAD_USER_INPUT` |
@@ -138,7 +139,10 @@ crosses it. All of them carry `Connection: close`. The message of a token
 check refusal is its `message`. A GraphQL request names its tenant only in
 the `Tenant-Id` header, so `tenantNotNamed` is answered at once: the surface
 never picks one of the token's tenants, even when only one is left, and
-doesn't send the list. The `Host` header plays no part: a
+doesn't send the list. A token check refusal's body is at most 1 KiB: a message that would make
+it longer is replaced with a fixed one for its outcome. Nothing here
+decompresses a body, so the body limit always counts the bytes that are
+parsed; a compressed body is refused after the token check. The `Host` header plays no part: a
 malformed one (`a b`, `[`) is served like any other request, never answered
 with a 500 or a stack trace.
 

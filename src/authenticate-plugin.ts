@@ -1,8 +1,28 @@
 import type { Plugin } from 'graphql-yoga';
 import type { Caller } from 'graphql-command-runner';
 import { callerOrRefusal, type TokenCheck } from 'jwt-tenant-auth';
-import { errorDetails, type Logger } from './logging.ts';
+import { errorDetails, graphqlCode, type Logger } from './logging.ts';
 import { internalRefusal, refusal } from './responses.ts';
+
+/** The most a token check refusal's body may hold, in bytes. */
+export const MAX_REFUSAL_BODY_BYTES = 1024;
+
+// Said in place of a token check's message that would make the body larger.
+const FALLBACK_MESSAGES = {
+  unauthenticated: 'A valid bearer token is required.',
+  badInput: 'The request names its tenant badly, or names none.',
+  notAllowed: 'The token does not allow this tenant.',
+} as const;
+
+/**
+ * The token check's message, unless it would make the refusal's body larger
+ * than `MAX_REFUSAL_BODY_BYTES`: jwt-tenant-auth says its wording may change,
+ * and a refusal of a request without a valid token must stay within 1 KiB.
+ */
+function boundedMessage(outcome: keyof typeof FALLBACK_MESSAGES, message: string): string {
+  const body = JSON.stringify({ errors: [{ message, extensions: { code: graphqlCode(outcome) } }] });
+  return Buffer.byteLength(body) <= MAX_REFUSAL_BODY_BYTES ? message : FALLBACK_MESSAGES[outcome];
+}
 
 /** What the surface uses of jwt-tenant-auth's `TokenCheck`. */
 export type SurfaceTokenCheck = Pick<TokenCheck, 'authenticate'>;
@@ -39,10 +59,10 @@ export function useAuthenticateFirst(tokenCheck: SurfaceTokenCheck, logger: Logg
       const { userId, tenantId, roles, scopes } = result.caller;
       (serverContext as { [CALLER]?: Caller })[CALLER] = { userId, tenantId, roles, scopes };
     } else if (result.outcome === 'internal') endResponse(internalRefusal(fetchAPI));
-    else if (result.outcome === 'tenantNotNamed') endResponse(refusal(fetchAPI, 'badInput', result.message));
+    else if (result.outcome === 'tenantNotNamed') endResponse(refusal(fetchAPI, 'badInput', boundedMessage('badInput', result.message)));
     else {
       endResponse(
-        refusal(fetchAPI, result.outcome, result.message, result.outcome === 'unauthenticated' ? { headers: { 'www-authenticate': 'Bearer' } } : {}),
+        refusal(fetchAPI, result.outcome, boundedMessage(result.outcome, result.message), result.outcome === 'unauthenticated' ? { headers: { 'www-authenticate': 'Bearer' } } : {}),
       );
     }
   };

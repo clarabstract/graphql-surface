@@ -84,6 +84,49 @@ describe('development mode over HTTP', () => {
       assert.equal(body.errors[0].extensions.code, 'INTERNAL_SERVER_ERROR');
     });
 
+    it('keeps every token check refusal’s body within 1 KiB, whatever its message', async () => {
+      const short = await post(http_.url, undefined, { query: WHOAMI });
+      const cases = [
+        ['long-message', 401, 'UNAUTHENTICATED', 'A valid bearer token is required.'],
+        ['long-tenant-message', 400, 'BAD_USER_INPUT', 'The request names its tenant badly, or names none.'],
+      ] as const;
+      for (const [token, status, code, message] of cases) {
+        const response = await fetch(`${http_.url}/graphql`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ query: WHOAMI }),
+        });
+        const text = await response.text();
+        assert.equal(response.status, status, token);
+        assert.ok(Buffer.byteLength(text) <= 1024, `${token}: ${Buffer.byteLength(text)} bytes`);
+        assert.deepEqual(JSON.parse(text), { errors: [{ message, extensions: { code } }] }, token);
+      }
+      // A message that fits is kept as the token check wrote it.
+      assert.equal(short.body.errors[0].message, 'A valid bearer token is required.');
+    });
+
+    it('refuses a compressed body with 415 after the token check, and runs nothing', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const before = calls.length;
+      for (const encoding of ['gzip', 'deflate', 'br', 'GZIP', 'gzip, identity']) {
+        const send = (token?: string) =>
+          fetch(`${http_.url}/graphql`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'content-encoding': encoding, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            body: gzipSync(JSON.stringify({ query: 'mutation { addNote(body: "zipped") { id } }' })),
+          });
+        const refused = await send('member-1');
+        assert.equal(refused.status, 415, encoding);
+        assert.deepEqual(await refused.json(), { errors: [{ message: 'The request body must not be compressed.', extensions: { code: 'BAD_USER_INPUT' } }] });
+        const anonymous = await send();
+        await anonymous.arrayBuffer();
+        assert.equal(anonymous.status, 401, `${encoding} without a token`);
+      }
+      assert.equal(calls.length, before);
+      const identity = await post(http_.url, 'member-1', { query: WHOAMI }, { 'content-encoding': 'identity' });
+      assert.equal(identity.status, 200);
+    });
+
     it('never takes a token from a cookie', async () => {
       const { status } = await post(http_.url, undefined, { query: WHOAMI }, { cookie: 'token=member-1; authorization=Bearer member-1' });
       assert.equal(status, 401);
