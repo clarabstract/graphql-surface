@@ -29,6 +29,8 @@ type Book @spec(path: "entities.book") {
 }
 
 type Query {
+  """A shelf, so that one result holds it in full, as its label needs."""
+  shelf: Shelf! @allow(roles: [MEMBER])
   """A book. Its handler returns the link to its shelf as the whole shelf, or as the shelf's bare ID."""
   book(wholeShelf: Boolean!): Book! @allow(roles: [MEMBER])
   """Who the runner was told is calling."""
@@ -59,8 +61,8 @@ type BodyTaken implements Error {
 `;
 
 export const ENTITY_SPECS = [
-  'entity: shelf\nproperties:\n  name:\n    type: short-text\n',
-  'entity: book\nproperties:\n  title:\n    type: short-text\n  shelf:\n    type: short-text\n',
+  'entity: shelf\ndescription: A shelf books stand on.\nlabel: "{properties.name}"\nproperties:\n  name:\n    type: short-text\n',
+  'entity: book\ndescription: A book on a shelf.\nlabel: "{properties.title}"\nproperties:\n  title:\n    type: short-text\n  shelf:\n    type: short-text\n',
 ];
 
 /** Every call a handler saw, in order, with the caller's user ID as the handler saw it (a UUID). */
@@ -70,6 +72,9 @@ export const BOOK_ID = newId();
 export const SHELF_ID = newId();
 
 export const handlers: Record<string, Handler> = {
+  shelf() {
+    return { id: SHELF_ID, name: 'Top shelf' };
+  },
   book({ args }) {
     calls.push({ operation: 'book', userId: '' });
     return { id: BOOK_ID, title: 'Dune', shelf: args.wholeShelf ? { id: SHELF_ID, name: 'Top shelf' } : SHELF_ID };
