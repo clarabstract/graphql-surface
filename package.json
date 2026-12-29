@@ -1,8 +1,8 @@
 {
   "name": "graphql-surface",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "The GraphQL endpoint of a service: GraphQL Yoga with the token check before any body is read, registered documents only in production, a request body limit, and every document run by the command runner",
+  "description": "The GraphQL endpoint of a service: one JSON POST for each document, run by the command runner for the caller the host's token check found, with a request body limit and refusals of bounded size",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -23,15 +23,9 @@
     "typecheck": "tsc -p tsconfig.json",
     "check-siblings": "node scripts/sibling-copies.mjs check",
     "refresh-siblings": "node scripts/sibling-copies.mjs refresh && npm install",
-    "test": "npm run check-siblings && npm run build && npm run typecheck && node --test \"test/**/*.test.ts\"",
-    "test:unit": "node --test \"test/unit/*.test.ts\""
-  },
-  "dependencies": {
-    "@graphql-yoga/plugin-persisted-operations": "4.1.1",
-    "graphql-yoga": "6.1.1"
+    "test": "npm run check-siblings && npm run build && npm run typecheck && node --test \"test/**/*.test.ts\""
   },
   "peerDependencies": {
-    "graphql": "16.15.0",
     "graphql-command-runner": "0.3.0",
     "jwt-tenant-auth": "0.2.0",
     "node-http-refusal": "0.1.0"
@@ -42,6 +36,7 @@
     "graphql-command-runner": "file:../graphql-command-runner",
     "jwt-tenant-auth": "file:../jwt-tenant-auth",
     "node-http-refusal": "file:../node-http-refusal",
+    "postgres": "4.1.1",
     "typescript": "6.0.3"
   }
 }

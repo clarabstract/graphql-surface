@@ -1,7 +1,6 @@
 // This package installs its sibling packages as copies (install-links=true in
-// .npmrc), so that graphql-yoga and graphql-command-runner share one copy of
-// graphql. npm doesn't refresh a copied directory dependency when only its
-// files change, so:
+// .npmrc), so that they share one copy of each package they have in common. npm
+// doesn't refresh a copied directory dependency when only its files change, so:
 //   node scripts/sibling-copies.mjs check    fails if a copy differs from the sibling's dist
 //   node scripts/sibling-copies.mjs refresh  removes the copies, then run `npm install`
 import { createHash } from 'node:crypto';
