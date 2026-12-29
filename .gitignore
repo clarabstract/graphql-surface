@@ -2,3 +2,16 @@ node_modules/
 dist/
 .data/
 .tmp/
+
+# Copied in from the plan, and not published.
+spec/plan/
+spec/conventions/
+
+# Review working files. The review records are committed.
+review/*
+!review/provenance.yaml
+!review/attention.json
+!review/verdicts.yaml
+!review/ticks.yaml
+!review/rated-contract.json
+findings/
