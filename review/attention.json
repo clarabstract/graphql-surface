@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "reviewer": "clara",
+  "skill": "spec-component",
+  "scope": "graphql-surface",
+  "rated": "2026-12-29T05:21:00.157Z",
+  "items": {
+    "createGraphqlSurface": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security kept it as written: the runner's execute, the body limit and its default, and refusal of unknown options"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "A small setup call; what it takes and throws is stated exactly"
+        },
+        "impact": {
+          "value": "low",
+          "why": "The one optional limit can be changed later without breaking the host"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "The security specialist, which decides alone, decided the whole item"
+        }
+      },
+      "specialist": null,
+      "of": "akOoTzHE7MrbXKyD",
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "GraphqlSurface": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "quote": "\"ok\", answering \"Can I finish and build the GraphQL endpoint with this contract?\"",
+          "origin": "told",
+          "date": "2026-12-29",
+          "why": "The reviewer decided it"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Failed statuses follow the GraphQL-over-HTTP draft for answers without data; leaving out its newer answer type is a stated departure"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "Every service's callers and monitoring build on these statuses; changing them later breaks callers, though no data is exposed"
+        },
+        "leverage": {
+          "value": "high",
+          "why": "Decides what the admin page, scripts and the owner see when a call is refused or fails"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1,
+      "of": "rFbrf47g9wubeJ02"
+    },
+    "answerGraphqlRefusal": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security kept it as written: size bound, challenge, no body read, connection closed, no tenants listed, rejection of non-refusals"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Statuses and codes follow the requirement and the runner's table"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "It is the refusal form the host uses at the GraphQL path for every service"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "The security specialist, which decides alone, decided the whole item"
+        }
+      },
+      "specialist": null,
+      "of": "-Nt_l5-v10psY_aT",
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    }
+  }
+}

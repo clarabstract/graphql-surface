@@ -1,0 +1,90 @@
+createGraphqlSurface:
+  origin: specialist
+  specialist: security
+  decision: >
+    keep as written; it takes only the runner's `execute` and a body
+    limit, 1 MiB unless the host gives another, refuses unknown
+    options, and its error names options but never their values
+  why: >
+    it holds nothing that could serve a request without the host's
+    decision, and no token check, logger or mode to misuse
+  checked:
+    - spec/api.d.ts:12-43
+  date: 2026-12-28
+GraphqlSurface:
+  origin: told
+  quote: >-
+    "ok", answering "Can I finish and build the GraphQL endpoint with
+    this contract?"
+  decision: >
+    refused and failed calls get 400, 403, 409 or 500 with the reason
+    in the body, a declared error stays a 200, answers are plain JSON
+    only, the host gives no mode or logger, and a request whose
+    connection closes before its turn never runs
+  date: 2026-12-29
+  specialist-review:
+    specialist: security
+    outcome: decided
+    decision: >
+      a decision is told apart by exact `ok` and `outcome` values, and
+      anything else gets a 500 and runs nothing; a refusal is cut to
+      10 errors, 10 locations each and 500-character messages, with no
+      path and no other member; a failure is answered, then handed to
+      the host as it was thrown; a request waiting behind a refusal
+      never runs
+    why: >
+      a refusal can't grow with the request, a host mistake can't run
+      a document, and a browser on another origin has no token to
+      ride on
+    checked:
+      - spec/api.d.ts:45-215
+      - spec/contracts/node-http-refusal/connection.d.ts
+      - spec/contracts/node-http-refusal/admit.d.ts
+      - spec/contracts/jwt-tenant-auth/api.d.ts
+      - spec/contracts/graphql-command-runner/api.d.ts
+    date: 2026-12-28
+answerGraphqlRefusal:
+  origin: specialist
+  specialist: security
+  decision: >
+    keep as written; it writes one refusal of at most 1 KiB from the
+    refusal's kind and message alone, with a bare `Bearer` challenge
+    on the 401, reads no body, sends no `100 Continue`, closes the
+    connection, lists no tenants, and rejects with nothing answered
+    for anything that isn't a refusal
+  why: >
+    it has no runner and reads nothing of the request, so it can run
+    nothing and reveals nothing, including whether GraphQL is on
+  checked:
+    - spec/api.d.ts:217-261
+    - spec/contracts/node-http-refusal/connection.d.ts
+    - spec/contracts/jwt-tenant-auth/api.d.ts
+  date: 2026-12-28
+finding:refusal-grows-with-locations-and-path:
+  origin: specialist
+  specialist: security
+  decision: |
+    upheld; write a refusal here from the runner's errors: at most 10 errors, each only its message, at most 10 locations and its code, and no path. A quote of up to 500 characters is accepted.
+  why: |
+    path holds names the caller chose and locations grow with the document, and the runner's contract bounds neither
+  checked:
+    - spec/api.d.ts:130-137
+    - spec/contracts/graphql-command-runner/api.d.ts
+    - spec/conventions/less-machinery-conditions.md:15
+  date: 2026-12-28
+  of: xMCVsNKrkj2BE9O0
+finding:second-answer-type-unasked:
+  origin: told
+  quote: '"ok", answering "Answers are plain JSON only."'
+  date: 2026-12-29
+  of: cOTmt541-ECwFU09
+finding:host-mode-and-logger-refused:
+  origin: told
+  quote: '"ok", answering "The endpoint gets no mode or logger from the host."'
+  date: 2026-12-29
+  of: _vS0FrxmZVEDKCmt
+finding:handle-never-settles-behind-closed-connection:
+  origin: told
+  quote: "\"ok\", answering \"A request whose connection closes before its turn never runs, and the host doesn't wait for it.\""
+  date: 2026-12-29
+  of: MXoOZMaIlzeWaUUH
